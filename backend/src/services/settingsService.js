@@ -22,13 +22,20 @@ const DEFAULT_SETTINGS = Object.freeze({
 const LEGACY_BRAND_NAMES = new Set(['', 'Electro Hardware Store', 'Electro POS', 'Electro POS System']);
 
 async function ensureDefaultSettings() {
+  const existingRows = await Setting.findAll({ attributes: ['id', 'key', 'value'] });
+  const existingByKey = new Map(existingRows.map((row) => [row.key, row]));
+  const tasks = [];
+
   for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
-    const [setting] = await Setting.findOrCreate({ where: { key }, defaults: { value } });
-    if (key === 'business_name' && LEGACY_BRAND_NAMES.has(String(setting.value || '').trim())) {
-      setting.value = 'Shanthi Electricals';
-      await setting.save();
+    const existing = existingByKey.get(key);
+    if (!existing) {
+      tasks.push(Setting.findOrCreate({ where: { key }, defaults: { value } }));
+    } else if (key === 'business_name' && LEGACY_BRAND_NAMES.has(String(existing.value || '').trim())) {
+      existing.value = 'Shanthi Electricals';
+      tasks.push(existing.save());
     }
   }
+  if (tasks.length) await Promise.all(tasks);
 }
 
 async function getSettings() {

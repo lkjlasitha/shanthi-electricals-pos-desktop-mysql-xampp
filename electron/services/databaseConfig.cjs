@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { app, safeStorage } = require('electron');
+const { parseMongoUri } = require('../../backend/src/config/mongoConnection');
 
 function getConfigDirectory() {
   return path.join(app.getPath('userData'), 'config');
@@ -34,6 +35,7 @@ function saveDatabaseConfig(config) {
     mode: 'mongodb',
     encryptedUri: encrypt(config.uri),
     encryptedJwtSecret: encrypt(config.jwtSecret),
+    ...(Array.isArray(config.dnsServers) && config.dnsServers.length ? { dnsServers: config.dnsServers } : {}),
     savedAt: new Date().toISOString(),
   };
 
@@ -59,6 +61,7 @@ function loadDatabaseConfig() {
     mode: 'mongodb',
     uri: decrypt(saved.encryptedUri),
     jwtSecret: decrypt(saved.encryptedJwtSecret),
+    dnsServers: Array.isArray(saved.dnsServers) ? saved.dnsServers : [],
   };
 }
 
@@ -66,8 +69,8 @@ function getPublicDatabaseConfig() {
   const config = loadDatabaseConfig();
   if (!config) return null;
   try {
-    const parsed = new URL(config.uri);
-    return { mode: 'mongodb', host: parsed.hostname, database: parsed.pathname.replace(/^\//, '').split('?')[0] || '(default)' };
+    const parsed = parseMongoUri(config.uri);
+    return { mode: 'mongodb', host: parsed.hosts, database: parsed.database || '(default)' };
   } catch { return { mode: 'mongodb', host: 'configured server', database: '(default)' }; }
 }
 

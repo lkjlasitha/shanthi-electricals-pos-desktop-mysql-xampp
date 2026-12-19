@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   QuotationsHoldsAPI, CustomersAPI, WarehousesAPI, ProductsAPI, CategoriesAPI, UnitsAPI,
@@ -56,20 +56,37 @@ export default function QuotationBuilder() {
   const [convertReceived, setConvertReceived] = useState('');
   const [convertDueDate, setConvertDueDate] = useState('');
   const [units, setUnits] = useState([]);
+  const productSeqRef = useRef(0);
 
   const readOnly = isEditing && quotation && quotation.status !== 'sent';
 
   useEffect(() => {
     CustomersAPI.listWithBalances().then((r) => setCustomers((r.data.data || []).filter((customer) => customer.is_active !== false))).catch(() => {});
-    WarehousesAPI.list({ per_page: 100 }).then((r) => setWarehouses(r.data.data || r.data)).catch(() => {});
+    WarehousesAPI.list({ per_page: 100 }).then((r) => {
+      const rows = r.data.data || r.data || [];
+      setWarehouses(rows);
+      if (!isEditing) {
+        setWarehouseId((current) => {
+          if (current) return current;
+          const preferred = rows.find((w) => w.is_default) || rows[0];
+          return preferred ? String(preferred.id) : '';
+        });
+      }
+    }).catch(() => {});
     CategoriesAPI.list({ per_page: 100 }).then((r) => setCategories(r.data.data || r.data)).catch(() => {});
     UnitsAPI.list({ per_page: 200 }).then((r) => setUnits(r.data.data || r.data)).catch(() => {});
-  }, []);
+  }, [isEditing]);
 
   const loadProducts = useCallback(() => {
-    ProductsAPI.list({ search, category_id: categoryId || undefined, per_page: 100 })
-      .then((res) => setProducts(res.data.data || res.data))
-      .catch(() => setProducts([]));
+    const seq = ++productSeqRef.current;
+    ProductsAPI.list({ search: search || undefined, category_id: categoryId || undefined, per_page: 100 })
+      .then((res) => {
+        if (seq !== productSeqRef.current) return;
+        setProducts(res.data.data || res.data);
+      })
+      .catch(() => {
+        if (seq === productSeqRef.current) setProducts([]);
+      });
   }, [search, categoryId]);
   useEffect(() => {
     const timer = setTimeout(loadProducts, search ? 250 : 0); // debounce typing, but filter instantly on category change

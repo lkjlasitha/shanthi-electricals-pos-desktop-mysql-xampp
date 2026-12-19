@@ -23,22 +23,30 @@ export default function Reports() {
 
   useEffect(() => {
     let active = true;
+    ReportsAPI.stock()
+      .then((stockResponse) => {
+        if (active) setStock(stockResponse.data || { data: [], totals: {} });
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
     const load = async () => {
       setLoading(true);
       setError('');
       const params = { from_date: fromDate, to_date: toDate };
       try {
-        const [salesResponse, purchasesResponse, productsResponse, stockResponse] = await Promise.all([
+        const [salesResponse, purchasesResponse, productsResponse] = await Promise.all([
           ReportsAPI.sales(params),
           ReportsAPI.purchases(params),
           ReportsAPI.productSales(params),
-          ReportsAPI.stock(),
         ]);
         if (!active) return;
         setSales(salesResponse.data.data || []);
         setPurchases(purchasesResponse.data.data || []);
         setProducts(productsResponse.data.data || []);
-        setStock(stockResponse.data || { data: [], totals: {} });
       } catch (requestError) {
         if (active) setError(requestError.response?.data?.message || 'Could not load reports.');
       } finally {
@@ -78,10 +86,18 @@ export default function Reports() {
           { key: 'date', label: 'Date' },
           { key: 'purchase_count', label: 'Purchases', align: 'right' },
           { key: 'total_purchases', label: 'Total Purchases', type: 'money', align: 'right' },
+          { key: 'total_returns', label: 'Return Credits', type: 'money', align: 'right' },
+          { key: 'net_purchases', label: 'Net Purchases', type: 'money', align: 'right' },
+          { key: 'total_paid', label: 'Paid', type: 'money', align: 'right' },
+          { key: 'outstanding', label: 'Outstanding', type: 'money', align: 'right' },
         ],
         totals: {
           purchase_count: purchases.reduce((sum, row) => sum + Number(row.purchase_count || 0), 0),
           total_purchases: purchases.reduce((sum, row) => sum + Number(row.total_purchases || 0), 0),
+          total_returns: purchases.reduce((sum, row) => sum + Number(row.total_returns || 0), 0),
+          net_purchases: purchases.reduce((sum, row) => sum + Number(row.net_purchases || 0), 0),
+          total_paid: purchases.reduce((sum, row) => sum + Number(row.total_paid || 0), 0),
+          outstanding: purchases.reduce((sum, row) => sum + Number(row.outstanding || 0), 0),
         },
       };
     }
@@ -206,10 +222,33 @@ export default function Reports() {
       )}
 
       {tab === 'Purchases' && (
-        <Card className="p-5">
+        <Card className="p-5 overflow-x-auto">
           <h3 className="font-display font-semibold mb-4">Purchases Over Time</h3>
-          <table className="w-full text-sm"><thead><tr className="text-left text-graphite-500 border-b border-slate-100"><th className="py-2">Date</th><th className="py-2 text-right">Purchase Count</th><th className="py-2 text-right">Total</th></tr></thead>
-            <tbody>{purchases.map((row) => <tr key={row.date} className="border-b border-slate-50"><td className="py-1.5">{formatDate(row.date)}</td><td className="py-1.5 text-right">{row.purchase_count}</td><td className="py-1.5 text-right">{formatMoney(row.total_purchases)}</td></tr>)}</tbody>
+          <table className="w-full text-sm min-w-[680px]">
+            <thead>
+              <tr className="text-left text-graphite-500 border-b border-slate-100">
+                <th className="py-2">Date</th>
+                <th className="py-2 text-right">Purchases</th>
+                <th className="py-2 text-right">Total</th>
+                <th className="py-2 text-right">Return Credits</th>
+                <th className="py-2 text-right">Net Purchases</th>
+                <th className="py-2 text-right">Paid</th>
+                <th className="py-2 text-right">Outstanding</th>
+              </tr>
+            </thead>
+            <tbody>
+              {purchases.map((row) => (
+                <tr key={row.date} className="border-b border-slate-50">
+                  <td className="py-1.5">{formatDate(row.date)}</td>
+                  <td className="py-1.5 text-right">{row.purchase_count}</td>
+                  <td className="py-1.5 text-right">{formatMoney(row.total_purchases)}</td>
+                  <td className="py-1.5 text-right">{formatMoney(row.total_returns)}</td>
+                  <td className="py-1.5 text-right">{formatMoney(row.net_purchases)}</td>
+                  <td className="py-1.5 text-right">{formatMoney(row.total_paid)}</td>
+                  <td className="py-1.5 text-right">{formatMoney(row.outstanding)}</td>
+                </tr>
+              ))}
+            </tbody>
           </table>
         </Card>
       )}

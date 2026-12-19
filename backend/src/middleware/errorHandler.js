@@ -1,7 +1,16 @@
 // Central API error formatter. It keeps database details in the server log while
 // returning messages that explain what the user can fix.
 function errorHandler(err, req, res, next) { // eslint-disable-line no-unused-vars
-  console.error(err);
+  const isClientError = (err?.status && err.status < 500)
+    || err?.type === 'entity.parse.failed'
+    || err?.type === 'entity.too.large'
+    || err?.name === 'MulterError'
+    || err?.name === 'ValidationError'
+    || err?.name === 'MongoReferenceConstraintError'
+    || err?.code === 11000;
+  if (!isClientError) {
+    console.error(err);
+  }
 
   if (err.type === 'entity.parse.failed') {
     return res.status(400).json({ message: 'The request contains invalid JSON.' });

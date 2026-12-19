@@ -2,6 +2,7 @@ const { asyncHandler } = require('../utils/helpers');
 const { backupBuffer, restoreBackup } = require('../services/backupService');
 const HttpError = require('../utils/httpError');
 const { todayISO } = require('../utils/date');
+const { invalidateAuthCache } = require('../middleware/auth');
 
 const exportBackup = asyncHandler(async (req, res) => {
   const { buffer, tables } = await backupBuffer();
@@ -23,6 +24,7 @@ const importBackup = asyncHandler(async (req, res) => {
   let result;
   try {
     result = await restoreBackup(req.file.buffer);
+    invalidateAuthCache();
   } catch (error) {
     throw new HttpError(422, error.message || 'The backup could not be restored.');
   }

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { SalesAPI } from '../../api/endpoints';
 import { PageHeader, Card, Modal, Button, inputClass } from '../../components/ui.jsx';
@@ -12,13 +12,33 @@ export default function SalesHistory() {
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState(null);
   const [error, setError] = useState('');
+  const requestSeqRef = useRef(0);
+  const hasLoadedOnceRef = useRef(false);
 
-  const load = () => {
-    setLoading(true);
+  const load = useCallback((query = search) => {
+    const seq = ++requestSeqRef.current;
+    if (!hasLoadedOnceRef.current) setLoading(true);
     setError('');
-    SalesAPI.list({ reference_code: search || undefined, per_page: 50 }).then((r) => setSales(r.data.data || r.data)).catch((requestError) => setError(requestError.response?.data?.message || 'Sales could not be loaded.')).finally(() => setLoading(false));
-  };
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, [search]);
+    SalesAPI.list({ reference_code: query || undefined, per_page: 50 })
+      .then((r) => {
+        if (seq !== requestSeqRef.current) return;
+        setSales(r.data.data || r.data);
+        hasLoadedOnceRef.current = true;
+      })
+      .catch((requestError) => {
+        if (seq !== requestSeqRef.current) return;
+        setError(requestError.response?.data?.message || 'Sales could not be loaded.');
+      })
+      .finally(() => {
+        if (seq === requestSeqRef.current) setLoading(false);
+      });
+  }, [search]);
+
+  useEffect(() => {
+    const delay = hasLoadedOnceRef.current && search ? 220 : 0;
+    const timer = setTimeout(() => load(search), delay);
+    return () => clearTimeout(timer);
+  }, [load, search]);
 
   return (
     <div>

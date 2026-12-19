@@ -1,6 +1,7 @@
 require('./environment');
 const mongoose = require('mongoose');
 const { getDatabaseConfig } = require('./databaseSetup');
+const { connectWithMongoDnsFallback } = require('./mongoConnection');
 
 // Sequelize-shaped facade over Mongoose. This preserves the existing REST/JSON
 // contract while MongoDB is the application's only persistence engine.
@@ -59,14 +60,22 @@ function pluralize(name) {
   return `${name}s`;
 }
 
-function convertValue(value) {
+function coerceNumberIfNumeric(value) {
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return value;
+}
+
+function convertValue(value, schema) {
   if (value instanceof RegExp || value instanceof Date || value === null || value === undefined) return value;
-  if (Array.isArray(value)) return value.map(convertValue);
+  if (Array.isArray(value)) return value.map((item) => convertValue(item, schema));
   if (typeof value !== 'object') return value;
   const output = {};
   for (const key of Reflect.ownKeys(value)) {
     const item = value[key];
-    if (key === Op.or) output.$or = item.map(convertWhere);
+    if (key === Op.or) output.$or = item.map((sub) => convertWhere(sub, schema));
     else if (key === Op.in) output.$in = item;
     else if (key === Op.ne) output.$ne = item;
     else if (key === Op.like) output.$regex = new RegExp(String(item).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*'), 'i');
@@ -75,15 +84,29 @@ function convertValue(value) {
     else if (key === Op.gt) output.$gt = item;
     else if (key === Op.lte) output.$lte = item;
     else if (key === Op.lt) output.$lt = item;
-    else output[key] = convertValue(item);
+    else output[key] = convertValue(item, schema);
   }
   return output;
 }
 
-function convertWhere(where = {}) {
-  const converted = convertValue(where);
+function convertWhere(where = {}, schema = null) {
+  const converted = convertValue(where, schema);
   for (const [key, value] of Object.entries(converted)) {
-    if (Array.isArray(value)) converted[key] = { $in: value };
+    const isNumberField = schema?.path(key)?.instance === 'Number';
+    if (Array.isArray(value)) {
+      converted[key] = { $in: isNumberField ? value.map(coerceNumberIfNumeric) : value };
+    } else if (isNumberField) {
+      if (typeof value === 'string') {
+        converted[key] = coerceNumberIfNumeric(value);
+      } else if (value && typeof value === 'object') {
+        if (Array.isArray(value.$in)) value.$in = value.$in.map(coerceNumberIfNumeric);
+        for (const opKey of ['$eq', '$ne', '$gt', '$gte', '$lt', '$lte']) {
+          if (Object.prototype.hasOwnProperty.call(value, opKey)) {
+            value[opKey] = coerceNumberIfNumeric(value[opKey]);
+          }
+        }
+      }
+    }
   }
   return converted;
 }
@@ -107,25 +130,111 @@ function normalizeInclude(include) {
   return (include || []).map((entry) => typeof entry === 'function' || entry?.__mongooseModel ? { model: entry } : entry);
 }
 
-async function attachIncludes(documents, include, options = {}) {
-  const docs = Array.isArray(documents) ? documents : [documents];
-  const active = docs.filter(Boolean);
-  for (const spec of normalizeInclude(include)) {
-    const target = spec.model;
-    if (!target) continue;
-    const association = options.source.associations.find((item) => item.target === target && (!spec.as || item.as === spec.as));
-    if (!association) continue;
-    for (const doc of active) {
-      let related;
-      if (association.kind === 'belongsTo') {
-        related = doc[association.foreignKey] == null ? null : await target.findOne({ where: { id: doc[association.foreignKey], ...(spec.where || {}) }, attributes: spec.attributes, include: spec.include, transaction: options.transaction });
-      } else {
-        related = await target.findAll({ where: { [association.foreignKey]: doc.id, ...(spec.where || {}) }, attributes: spec.attributes, include: spec.include, transaction: options.transaction });
+async function attachSingleInclude(active, spec, options = {}) {
+  const target = spec.model;
+  if (!target || !active.length) return;
+  const association = options.source.associations.find((item) => item.target === target && (!spec.as || item.as === spec.as));
+  if (!association) return;
+
+  if (association.kind === 'belongsTo') {
+    const uniqueIds = [...new Set(
+      active
+        .map((doc) => doc[association.foreignKey])
+        .filter((val) => val !== null && val !== undefined)
+        .map((val) => Number(val))
+    )];
+
+    const relatedById = new Map();
+    if (uniqueIds.length === 1) {
+      const single = await target.findOne({
+        where: { id: uniqueIds[0], ...(spec.where || {}) },
+        attributes: spec.attributes,
+        include: spec.include,
+        transaction: options.transaction,
+      });
+      if (single) relatedById.set(Number(single.id ?? uniqueIds[0]), single);
+    } else if (uniqueIds.length > 1) {
+      let childAttrs = spec.attributes;
+      if (Array.isArray(childAttrs) && !childAttrs.includes('id')) {
+        childAttrs = [...childAttrs, 'id'];
       }
+      const rows = await target.findAll({
+        where: { id: { [Op.in]: uniqueIds }, ...(spec.where || {}) },
+        attributes: childAttrs,
+        include: spec.include,
+        transaction: options.transaction,
+      });
+      for (const row of rows) relatedById.set(Number(row.id), row);
+    }
+
+    for (const doc of active) {
+      const fk = doc[association.foreignKey];
+      const related = fk == null ? null : (relatedById.get(Number(fk)) || null);
       doc.$locals.includes ||= {};
       doc.$locals.includes[association.as] = related;
       doc[association.as] = related;
     }
+    return;
+  }
+
+  // hasMany: batch-fetch all children across active parents in a single round-trip
+  if (active.length === 1) {
+    const doc = active[0];
+    const related = await target.findAll({
+      where: { [association.foreignKey]: doc.id, ...(spec.where || {}) },
+      attributes: spec.attributes,
+      include: spec.include,
+      transaction: options.transaction,
+    });
+    doc.$locals.includes ||= {};
+    doc.$locals.includes[association.as] = related;
+    doc[association.as] = related;
+    return;
+  }
+
+  const parentIds = [...new Set(active.map((doc) => doc.id).filter((val) => val !== null && val !== undefined).map(Number))];
+  let childAttrs = spec.attributes;
+  if (Array.isArray(childAttrs) && !childAttrs.includes(association.foreignKey)) {
+    childAttrs = [...childAttrs, association.foreignKey];
+  }
+  const allChildren = parentIds.length
+    ? await target.findAll({
+      where: { [association.foreignKey]: { [Op.in]: parentIds }, ...(spec.where || {}) },
+      attributes: childAttrs,
+      include: spec.include,
+      transaction: options.transaction,
+    })
+    : [];
+
+  const grouped = new Map();
+  for (const child of allChildren) {
+    const key = Number(child[association.foreignKey]);
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push(child);
+  }
+  for (const doc of active) {
+    const related = grouped.get(Number(doc.id)) || [];
+    doc.$locals.includes ||= {};
+    doc.$locals.includes[association.as] = related;
+    doc[association.as] = related;
+  }
+}
+
+async function attachIncludes(documents, include, options = {}) {
+  const docs = Array.isArray(documents) ? documents : [documents];
+  const active = docs.filter(Boolean);
+  const specs = normalizeInclude(include);
+  if (!active.length || !specs.length) {
+    return Array.isArray(documents) ? active : active[0] || null;
+  }
+  // MongoDB ClientSession forbids concurrent operations on the same session;
+  // outside transactions we execute sibling includes concurrently.
+  if (options.transaction?.session) {
+    for (const spec of specs) {
+      await attachSingleInclude(active, spec, options);
+    }
+  } else {
+    await Promise.all(specs.map((spec) => attachSingleInclude(active, spec, options)));
   }
   return Array.isArray(documents) ? active : active[0] || null;
 }
@@ -178,13 +287,28 @@ class MongoDatabase {
 
   define(name, attributes, options = {}) {
     const fields = { id: { type: Number, unique: true, index: true } };
-    for (const [key, definition] of Object.entries(attributes)) fields[key] = mongoField(definition);
+    const nullableUniqueFields = [];
+    for (const [key, definition] of Object.entries(attributes)) {
+      fields[key] = mongoField(definition);
+      if (definition?.unique && definition?.allowNull !== false) {
+        nullableUniqueFields.push(key);
+      }
+    }
     const schema = new mongoose.Schema(fields, {
       collection: options.tableName,
       timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' },
       minimize: false,
     });
     for (const index of options.indexes || []) schema.index(Object.fromEntries(index.fields.map((field) => [field, 1])), { unique: Boolean(index.unique) });
+    if (nullableUniqueFields.length) {
+      schema.pre('validate', function omitEmptyNullableUniqueFields() {
+        for (const key of nullableUniqueFields) {
+          if (this[key] === null || (typeof this[key] === 'string' && this[key].trim() === '')) {
+            this[key] = undefined;
+          }
+        }
+      });
+    }
     schema.pre('save', async function assignNumericId() {
       if (this.id != null) return;
       const session = this.$session();
@@ -203,14 +327,25 @@ class MongoDatabase {
         }
       }
       const seen = new Set();
+      const activeChecks = [];
       for (const check of checks) {
         const signature = `${check.field}:${check.target.modelName}`;
         if (seen.has(signature)) continue;
         seen.add(signature);
+        if (!this.isNew && !this.isModified(check.field)) continue;
         const value = this[check.field];
         if (value === null || value === undefined) continue;
-        const exists = await check.target.collection.findOne({ id: Number(value) }, { projection: { _id: 1 }, ...(session ? { session } : {}) });
+        activeChecks.push({ ...check, value: Number(value) });
+      }
+      if (!activeChecks.length) return;
+      const verifyCheck = async (check) => {
+        const exists = await check.target.collection.findOne({ id: check.value }, { projection: { _id: 1 }, ...(session ? { session } : {}) });
         if (!exists) throw new MongoReferenceConstraintError(`The selected value for "${check.field}" does not exist.`, check.field);
+      };
+      if (session) {
+        for (const check of activeChecks) await verifyCheck(check);
+      } else {
+        await Promise.all(activeChecks.map(verifyCheck));
       }
     });
     installDocumentCompatibility(schema);
@@ -227,12 +362,12 @@ class MongoDatabase {
         : [];
       if (queryOptions.group && aggregateAttrs.length) {
         const groupFields = (Array.isArray(queryOptions.group) ? queryOptions.group : [queryOptions.group]).map((field) => String(field).split('.').pop());
-        const pipeline = [{ $match: convertWhere(queryOptions.where) }];
+        const pipeline = [{ $match: convertWhere(queryOptions.where, schema) }];
         const required = normalizeInclude(queryOptions.include).find((entry) => entry.required);
         if (required) {
           const assoc = Model.associations.find((item) => item.target === required.model && (!required.as || item.as === required.as));
           pipeline.push({ $lookup: { from: required.model.collection.name, localField: assoc.foreignKey, foreignField: 'id', as: '__joined' } });
-          pipeline.push({ $unwind: '$__joined' }, { $match: Object.fromEntries(Object.entries(convertWhere(required.where)).map(([key, value]) => [`__joined.${key}`, value])) });
+          pipeline.push({ $unwind: '$__joined' }, { $match: Object.fromEntries(Object.entries(convertWhere(required.where, required.model.schema)).map(([key, value]) => [`__joined.${key}`, value])) });
         }
         const group = { _id: Object.fromEntries(groupFields.map((field) => [field, `$${field}`])) };
         for (const [expression, alias] of aggregateAttrs) {
@@ -255,7 +390,7 @@ class MongoDatabase {
         if (queryOptions.limit) pipeline.push({ $limit: queryOptions.limit });
         return Model.aggregate(pipeline).session(queryOptions.transaction?.session || null);
       }
-      let query = Model.find(convertWhere(queryOptions.where));
+      let query = Model.find(convertWhere(queryOptions.where, schema));
       applyProjection(query, queryOptions.attributes, Model, queryOptions.include);
       if (queryOptions.order) query.sort(Object.fromEntries(queryOptions.order.filter(([field]) => typeof field === 'string').map(([field, direction]) => [field, String(direction).toUpperCase() === 'DESC' ? -1 : 1])));
       if (queryOptions.offset) query.skip(queryOptions.offset);
@@ -280,10 +415,22 @@ class MongoDatabase {
     };
     Model.findOne = async (queryOptions = {}) => (await Model.findAll({ ...queryOptions, limit: 1 }))[0] || null;
     Model.findByPk = (id, queryOptions = {}) => Model.findOne({ ...queryOptions, where: { ...(queryOptions.where || {}), id: Number(id) } });
-    Model.findAndCountAll = async (queryOptions = {}) => ({ rows: await Model.findAll(queryOptions), count: await Model.count({ where: queryOptions.where, transaction: queryOptions.transaction }) });
-    Model.count = (queryOptions = {}) => Model.countDocuments(convertWhere(queryOptions.where)).session(queryOptions.transaction?.session || null);
+    Model.findAndCountAll = async (queryOptions = {}) => {
+      if (queryOptions.transaction?.session) {
+        return {
+          rows: await Model.findAll(queryOptions),
+          count: await Model.count({ where: queryOptions.where, transaction: queryOptions.transaction }),
+        };
+      }
+      const [rows, count] = await Promise.all([
+        Model.findAll(queryOptions),
+        Model.count({ where: queryOptions.where }),
+      ]);
+      return { rows, count };
+    };
+    Model.count = (queryOptions = {}) => Model.countDocuments(convertWhere(queryOptions.where, schema)).session(queryOptions.transaction?.session || null);
     Model.sum = async (field, queryOptions = {}) => {
-      const [result] = await Model.aggregate([{ $match: convertWhere(queryOptions.where) }, { $group: { _id: null, total: { $sum: { $ifNull: [`$${field}`, 0] } } } }]).session(queryOptions.transaction?.session || null);
+      const [result] = await Model.aggregate([{ $match: convertWhere(queryOptions.where, schema) }, { $group: { _id: null, total: { $sum: { $ifNull: [`$${field}`, 0] } } } }]).session(queryOptions.transaction?.session || null);
       return result?.total || 0;
     };
     Model.create = async (values, createOptions = {}) => { const doc = new Model(values); if (createOptions.transaction?.session) doc.$session(createOptions.transaction.session); return doc.save(); };
@@ -299,7 +446,21 @@ class MongoDatabase {
       return rows.length;
     };
     Model.update = async (values, queryOptions = {}) => {
-      const result = await Model.updateMany(convertWhere(queryOptions.where), { $set: values }, sessionOption(queryOptions));
+      const setValues = { ...values };
+      const unsetValues = {};
+      for (const key of nullableUniqueFields) {
+        if (Object.prototype.hasOwnProperty.call(setValues, key)
+          && (setValues[key] === null || (typeof setValues[key] === 'string' && setValues[key].trim() === ''))) {
+          delete setValues[key];
+          unsetValues[key] = 1;
+        }
+      }
+      const updateDoc = {
+        ...(Object.keys(setValues).length ? { $set: setValues } : {}),
+        ...(Object.keys(unsetValues).length ? { $unset: unsetValues } : {}),
+      };
+      if (!Object.keys(updateDoc).length) return [0];
+      const result = await Model.updateMany(convertWhere(queryOptions.where, schema), updateDoc, sessionOption(queryOptions));
       return [result.modifiedCount || 0];
     };
     Model.upsert = async (values, queryOptions = {}) => {
@@ -322,11 +483,20 @@ class MongoDatabase {
 
   async authenticate() {
     if (mongoose.connection.readyState !== 1) {
-      const { uri, database: dbName } = getDatabaseConfig();
-      await mongoose.connect(uri, {
-        dbName,
-        serverSelectionTimeoutMS: Number(process.env.MONGODB_CONNECT_TIMEOUT_MS || 10000),
-      });
+      const { uri, database: dbName, dnsServers } = getDatabaseConfig();
+      const timeoutMs = Number(process.env.MONGODB_CONNECT_TIMEOUT_MS || 10000);
+      const maxPoolSize = Number(process.env.MONGODB_MAX_POOL_SIZE || 10);
+      await connectWithMongoDnsFallback(
+        uri,
+        (resolvedUri) => mongoose.connect(resolvedUri, {
+          dbName,
+          serverSelectionTimeoutMS: timeoutMs,
+          socketTimeoutMS: 45000,
+          maxPoolSize,
+          retryReads: true,
+        }),
+        { dnsServers }
+      );
     }
     if (!this._topologyChecked) {
       const hello = await mongoose.connection.db.admin().command({ hello: 1 });

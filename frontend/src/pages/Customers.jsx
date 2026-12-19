@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CustomersAPI } from '../api/endpoints';
 import {
@@ -32,16 +32,33 @@ export default function Customers() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
+  const requestSeqRef = useRef(0);
+  const hasLoadedOnceRef = useRef(false);
 
-  const load = () => {
-    setLoading(true);
+  const load = useCallback((query = search) => {
+    const seq = ++requestSeqRef.current;
+    if (!hasLoadedOnceRef.current) setLoading(true);
     setError('');
-    CustomersAPI.listWithBalances({ search: search || undefined })
-      .then((r) => setCustomers(r.data.data || []))
-      .catch((e) => setError(e.response?.data?.message || 'Failed to load customers.'))
-      .finally(() => setLoading(false));
-  };
-  useEffect(load, [search]);
+    CustomersAPI.listWithBalances({ search: query || undefined })
+      .then((r) => {
+        if (seq !== requestSeqRef.current) return;
+        setCustomers(r.data.data || []);
+        hasLoadedOnceRef.current = true;
+      })
+      .catch((e) => {
+        if (seq !== requestSeqRef.current) return;
+        setError(e.response?.data?.message || 'Failed to load customers.');
+      })
+      .finally(() => {
+        if (seq === requestSeqRef.current) setLoading(false);
+      });
+  }, [search]);
+
+  useEffect(() => {
+    const delay = hasLoadedOnceRef.current && search ? 220 : 0;
+    const timer = setTimeout(() => load(search), delay);
+    return () => clearTimeout(timer);
+  }, [load, search]);
 
   const filtered = typeFilter ? customers.filter((c) => c.customer_type === typeFilter) : customers;
 

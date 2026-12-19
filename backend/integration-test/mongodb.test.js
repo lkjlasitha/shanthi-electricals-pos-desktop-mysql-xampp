@@ -15,9 +15,20 @@ test('real MongoDB transaction, relations, integrity, and backup smoke test', as
   } = require('../src/models/associations');
   const { backupBuffer, parseBackupBuffer } = require('../src/services/backupService');
 
+  async function clearTestDatabase() {
+    try {
+      await database.mongoose.connection.dropDatabase();
+    } catch {
+      const existing = await database.mongoose.connection.db.listCollections().toArray();
+      for (const entry of existing) {
+        await database.mongoose.connection.collection(entry.name).deleteMany({}).catch(() => {});
+      }
+    }
+  }
+
   try {
     await database.authenticate();
-    await database.mongoose.connection.dropDatabase();
+    await clearTestDatabase();
     await database.sync();
     const role = await Role.create({ name: 'integration-admin', display_name: 'Integration Admin', permissions: ['*'] });
     const warehouse = await Warehouse.create({ name: 'Integration Warehouse', is_default: true });
@@ -52,7 +63,7 @@ test('real MongoDB transaction, relations, integrity, and backup smoke test', as
     const parsed = await parseBackupBuffer(buffer);
     assert.equal(parsed.metadata.database_engine, 'MongoDB');
   } finally {
-    if (database.mongoose.connection.readyState === 1) await database.mongoose.connection.dropDatabase();
+    if (database.mongoose.connection.readyState === 1) await clearTestDatabase();
     await database.close().catch(() => {});
   }
 });

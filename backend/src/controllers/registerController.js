@@ -2,15 +2,20 @@ const {
   POSRegister, SalesPayment, CustomerPayment, User, Warehouse,
 } = require('../models/associations');
 const { asyncHandler } = require('../utils/helpers');
+const HttpError = require('../utils/httpError');
+const { nonNegativeNumber, positiveInteger } = require('../utils/purchasePipeline');
 
 const openRegister = asyncHandler(async (req, res) => {
   const existing = await POSRegister.findOne({ where: { user_id: req.user.id, status: 'open' } });
   if (existing) return res.status(400).json({ message: 'You already have an open register', data: existing });
 
+  const warehouseId = positiveInteger(req.body?.warehouse_id, 'Warehouse');
+  const openingBalance = nonNegativeNumber(req.body?.opening_balance ?? 0, 'Opening balance');
+
   const register = await POSRegister.create({
     user_id: req.user.id,
-    warehouse_id: req.body.warehouse_id,
-    opening_balance: req.body.opening_balance || 0,
+    warehouse_id: warehouseId,
+    opening_balance: openingBalance,
     status: 'open',
     opened_at: new Date(),
   });
@@ -21,6 +26,12 @@ const closeRegister = asyncHandler(async (req, res) => {
   const register = await POSRegister.findByPk(req.params.id);
   if (!register) return res.status(404).json({ message: 'Not found' });
   if (register.status === 'closed') return res.status(400).json({ message: 'Register already closed' });
+
+  const role = req.user?.Role;
+  const canManageAllRegisters = role?.name === 'admin' || (role?.permissions || []).includes('registers.view');
+  if (!canManageAllRegisters && Number(register.user_id) !== Number(req.user?.id)) {
+    throw new HttpError(403, 'You can only close your own cash register.');
+  }
 
   const [cashSalePayments, cashOpeningBalancePayments] = await Promise.all([
     SalesPayment.sum('amount', {
@@ -37,8 +48,10 @@ const closeRegister = asyncHandler(async (req, res) => {
   register.status = 'closed';
   register.closed_at = new Date();
   register.cash_in_hand = Number(register.opening_balance) + cashReceived;
-  register.closing_balance = req.body.closing_balance != null ? req.body.closing_balance : register.cash_in_hand;
-  register.notes = req.body.notes || register.notes;
+  register.closing_balance = req.body?.closing_balance != null && req.body.closing_balance !== ''
+    ? nonNegativeNumber(req.body.closing_balance, 'Closing balance')
+    : register.cash_in_hand;
+  register.notes = req.body?.notes || register.notes;
   await register.save();
   res.json({ data: register });
 });

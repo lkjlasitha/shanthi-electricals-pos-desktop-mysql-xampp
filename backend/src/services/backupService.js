@@ -130,7 +130,26 @@ async function restoreBackup(buffer, options = {}) {
     for (const { model } of mappings) await model.collection.deleteMany({}, { session: transaction.session });
     for (const entry of parsed.tables) {
       const model = mappings.find((row) => row.table === entry.table).model;
-      const rows = entry.rows.map((row) => { const result = { ...row }; delete result._id; return result; });
+      const dateFields = Object.keys(model.schema.paths).filter((field) => model.schema.paths[field]?.instance === 'Date');
+      const nullableUniqueFields = Object.entries(model.rawAttributes || {})
+        .filter(([, def]) => def?.unique && def?.allowNull !== false)
+        .map(([field]) => field);
+      const rows = entry.rows.map((row) => {
+        const result = { ...row };
+        delete result._id;
+        for (const field of nullableUniqueFields) {
+          if (result[field] === null || result[field] === undefined || (typeof result[field] === 'string' && result[field].trim() === '')) {
+            delete result[field];
+          }
+        }
+        for (const dateField of dateFields) {
+          if (typeof result[dateField] === 'string' && result[dateField]) {
+            const parsedDate = new Date(result[dateField]);
+            if (!Number.isNaN(parsedDate.getTime())) result[dateField] = parsedDate;
+          }
+        }
+        return result;
+      });
       if (rows.length) await model.collection.insertMany(rows, { session: transaction.session, ordered: true });
       await database.resetCounter(entry.table, Math.max(0, ...rows.map((row) => Number(row.id || 0))), transaction.session);
       restored.push({ table: entry.table, rows: rows.length });

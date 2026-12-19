@@ -9,9 +9,11 @@ const getAll = asyncHandler(async (req, res) => {
 // body: { key1: value1, key2: value2, ... } - upserts each entry
 const updateMany = asyncHandler(async (req, res) => {
   const entries = Object.entries(req.body || {});
-  for (const [key, value] of entries) {
-    await Setting.upsert({ key, value: value === null || value === undefined ? '' : String(value) });
-  }
+  await Promise.all(
+    entries.map(([key, value]) =>
+      Setting.upsert({ key, value: value === null || value === undefined ? '' : String(value) })
+    )
+  );
   res.json({ data: await getSettings() });
 });
 

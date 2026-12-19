@@ -3,7 +3,7 @@ import {
   ProductsAPI, CustomersAPI, WarehousesAPI, SalesAPI,
   QuotationsHoldsAPI, RegisterAPI, CategoriesAPI, UnitsAPI,
 } from '../../api/endpoints';
-import { Button, Card, inputClass } from '../../components/ui.jsx';
+import { Button, Card, Modal, inputClass } from '../../components/ui.jsx';
 import { formatMoney, todayISO } from '../../utils/format';
 import { useAuth } from '../../context/AuthContext.jsx';
 import DocumentActions from '../../components/DocumentActions.jsx';
@@ -30,6 +30,14 @@ function standardUnitProfit(product = {}) {
   return revenueBeforeTax - cost;
 }
 
+function stockForWarehouse(product, selectedWarehouseId) {
+  if (selectedWarehouseId && Array.isArray(product?.ManageStocks)) {
+    const match = product.ManageStocks.find((row) => String(row.warehouse_id) === String(selectedWarehouseId));
+    return Number(match?.quantity || 0);
+  }
+  return Number(product?.total_stock ?? 0);
+}
+
 export default function POS() {
   const { user } = useAuth();
   const [warehouses, setWarehouses] = useState([]);
@@ -53,15 +61,26 @@ export default function POS() {
   const [showQuickItem, setShowQuickItem] = useState(false);
   const [quickItem, setQuickItem] = useState({ name: '', price: '', quantity: '1' });
   const [units, setUnits] = useState([]);
+  const [submitting, setSubmitting] = useState('');
+  const [holds, setHolds] = useState([]);
+  const [holdsOpen, setHoldsOpen] = useState(false);
   const barcodeInputRef = useRef(null);
   const quickItemNameRef = useRef(null);
   const manualLineSequence = useRef(0);
+  const productSeqRef = useRef(0);
+  const hasLoadedProductsRef = useRef(false);
 
   const loadCustomers = useCallback(() => {
     CustomersAPI.listWithBalances()
       .then((res) => setCustomers((res.data.data || []).filter((customer) => customer.is_active !== false)))
       .catch(() => {});
   }, []);
+
+  const loadHolds = useCallback(() => {
+    QuotationsHoldsAPI.listHolds(warehouseId || undefined)
+      .then((res) => setHolds(res.data.data || []))
+      .catch(() => {});
+  }, [warehouseId]);
 
   const focusScanner = useCallback(({ select = false, force = false } = {}) => {
     window.requestAnimationFrame(() => {
@@ -79,12 +98,24 @@ export default function POS() {
   }, []);
 
   useEffect(() => {
-    WarehousesAPI.list({ per_page: 100 }).then((res) => setWarehouses(res.data.data || res.data));
+    WarehousesAPI.list({ per_page: 100 }).then((res) => {
+      const rows = res.data.data || res.data || [];
+      setWarehouses(rows);
+      setWarehouseId((current) => {
+        if (current) return current;
+        const preferred = rows.find((w) => w.is_default) || rows[0];
+        return preferred ? String(preferred.id) : '';
+      });
+    });
     CategoriesAPI.list({ per_page: 100 }).then((res) => setCategories(res.data.data || res.data));
     UnitsAPI.list({ per_page: 200 }).then((res) => setUnits(res.data.data || res.data)).catch(() => {});
     loadCustomers();
     RegisterAPI.current().then((res) => setRegister(res.data.data)).catch(() => {});
   }, [loadCustomers]);
+
+  useEffect(() => {
+    loadHolds();
+  }, [loadHolds]);
 
   useEffect(() => {
     focusScanner({ force: true });
@@ -105,12 +136,21 @@ export default function POS() {
   }, [showQuickItem]);
 
   const loadProducts = useCallback(() => {
-    ProductsAPI.list({ search, category_id: categoryId || undefined, per_page: 60 }).then((res) =>
-      setProducts(res.data.data || res.data)
-    );
+    const seq = ++productSeqRef.current;
+    ProductsAPI.list({ search: search || undefined, category_id: categoryId || undefined, per_page: 60 })
+      .then((res) => {
+        if (seq !== productSeqRef.current) return;
+        setProducts(res.data.data || res.data);
+        hasLoadedProductsRef.current = true;
+      })
+      .catch(() => {});
   }, [search, categoryId]);
 
-  useEffect(() => { loadProducts(); }, [loadProducts]);
+  useEffect(() => {
+    const delay = hasLoadedProductsRef.current && search ? 220 : 0;
+    const timer = setTimeout(loadProducts, delay);
+    return () => clearTimeout(timer);
+  }, [loadProducts, search]);
 
   const addToCart = (product) => {
     const lineId = `product-${product.id}`;
@@ -349,6 +389,7 @@ export default function POS() {
   };
 
   const checkout = async () => {
+    if (submitting) return;
     if (!warehouseId) { setMessageType('error'); setMessage('Select a warehouse first.'); return; }
     if (!customerId) { setMessageType('error'); setMessage('Select a customer (use "Walk-in Customer" if none).'); return; }
     if (cart.length === 0) { setMessageType('error'); setMessage('Cart is empty.'); return; }
@@ -362,8 +403,8 @@ export default function POS() {
 
     const payload = {
       date: todayISO(),
-      customer_id: customerId,
-      warehouse_id: warehouseId,
+      customer_id: Number(customerId),
+      warehouse_id: Number(warehouseId),
       discount: orderDiscount,
       tax_rate: numericValue(taxRate),
       payment_type: paymentType,
@@ -389,6 +430,7 @@ export default function POS() {
       })),
     };
 
+    setSubmitting('charge');
     try {
       const response = await SalesAPI.create(payload);
       setLastReceipt(response.data.data);
@@ -401,10 +443,18 @@ export default function POS() {
     } catch (error) {
       setMessage(error.response?.data?.message || 'Checkout failed');
       setMessageType('error');
+    } finally {
+      setSubmitting('');
     }
   };
 
   const holdCart = async () => {
+    if (submitting) return;
+    if (!warehouseId) {
+      setMessage('Select a warehouse before holding a cart.');
+      setMessageType('error');
+      return;
+    }
     if (cart.length === 0) {
       setMessage('Cart is empty.');
       setMessageType('error');
@@ -424,10 +474,11 @@ export default function POS() {
       return;
     }
 
+    setSubmitting('hold');
     try {
       await QuotationsHoldsAPI.createHold({
-        warehouse_id: warehouseId,
-        customer_id: customerId || null,
+        warehouse_id: Number(warehouseId),
+        customer_id: customerId ? Number(customerId) : null,
         items: cart.map((line) => ({
           product_id: line.product.id,
           quantity: Number(line.quantity),
@@ -435,11 +486,64 @@ export default function POS() {
         })),
       });
       resetCart();
-      setMessage('Cart held. You can resume it from Holds.');
+      loadHolds();
+      setMessage('Cart held. Use "Held bills" at the top to resume it anytime.');
       setMessageType('success');
       focusScanner({ force: true });
     } catch (error) {
       setMessage(error.response?.data?.message || 'The cart could not be held.');
+      setMessageType('error');
+    } finally {
+      setSubmitting('');
+    }
+  };
+
+  const resumeHold = async (hold) => {
+    const restoredLines = (hold.items || []).map((item) => {
+      const product = item.Product || { id: item.product_id, name: `Product #${item.product_id}`, product_price: item.price, product_cost: 0 };
+      const lineUnits = compatibleUnits(product, units);
+      const initialUnit = lineUnits.length ? findUnit(defaultUnitId(product), units) || lineUnits[0] : null;
+      return {
+        line_id: `product-${product.id}`,
+        product,
+        is_manual: false,
+        item_name: product.name,
+        item_code: product.code || '',
+        quantity: String(item.quantity),
+        unit_id: initialUnit ? initialUnit.id : null,
+        unit_quantity: initialUnit ? String(convertUnits(Number(item.quantity), product.stockUnit, initialUnit)) : null,
+        price: String(item.price ?? product.product_price ?? 0),
+        standard_price: String(product.product_price ?? item.price ?? 0),
+        cost_price: String(product.product_cost ?? 0),
+        discount_value: '',
+        discount_type: 'none',
+        tax_value: String(product.order_tax || 0),
+        tax_type: product.tax_type || 'none',
+      };
+    });
+
+    try {
+      await QuotationsHoldsAPI.deleteHold(hold.id);
+      if (hold.warehouse_id) setWarehouseId(String(hold.warehouse_id));
+      if (hold.customer_id) setCustomerId(String(hold.customer_id));
+      setCart(restoredLines);
+      setHoldsOpen(false);
+      loadHolds();
+      setMessage(`Resumed held cart ${hold.reference_code || `#${hold.id}`}.`);
+      setMessageType('success');
+      focusScanner({ force: true });
+    } catch (error) {
+      setMessage(error.response?.data?.message || 'Could not resume held cart.');
+      setMessageType('error');
+    }
+  };
+
+  const discardHold = async (hold) => {
+    try {
+      await QuotationsHoldsAPI.deleteHold(hold.id);
+      loadHolds();
+    } catch (error) {
+      setMessage(error.response?.data?.message || 'Could not delete held cart.');
       setMessageType('error');
     }
   };
@@ -471,6 +575,13 @@ export default function POS() {
             title="Focus the scanner field (F8)"
           >
             Focus scanner (F8)
+          </button>
+          <button
+            type="button"
+            onClick={() => { loadHolds(); setHoldsOpen(true); }}
+            className="rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-graphite-700 hover:bg-slate-50"
+          >
+            Held bills ({holds.length})
           </button>
           <div className="w-full text-xs text-graphite-500">
             The scanner field will no longer take focus while you are typing in another field. Press <strong>F8</strong> whenever you want to scan.
@@ -541,26 +652,30 @@ export default function POS() {
 
         <Card className="p-4 flex-1 overflow-y-auto">
           <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3">
-            {products.map((product) => (
-              <button
-                type="button"
-                key={product.id}
-                onClick={() => addToCart(product)}
-                className="text-left border border-slate-200 rounded-lg p-3 hover:border-copper-500 hover:shadow-sm transition"
-              >
-                <div className="text-sm font-medium text-graphite-900 line-clamp-2 min-h-[2.5em]">{product.name}</div>
-                <div className="text-xs text-graphite-500 font-mono mt-1">{product.code}</div>
-                <div className="flex items-center justify-between mt-2">
-                  <span className="font-display font-semibold text-copper-600">{formatMoney(product.product_price)}</span>
-                  <span className={`text-xs ${product.low_stock ? 'text-red-600' : 'text-graphite-400'}`}>
-                    {product.total_stock ?? 0} in stock
-                  </span>
-                </div>
-                <div className="mt-1 text-[10px] text-graphite-500">
-                  Cost {formatMoney(product.product_cost)} · Standard profit {formatMoney(standardUnitProfit(product))}
-                </div>
-              </button>
-            ))}
+            {products.map((product) => {
+              const availableStock = stockForWarehouse(product, warehouseId);
+              const isLowStock = product.stock_alert != null && availableStock <= Number(product.stock_alert);
+              return (
+                <button
+                  type="button"
+                  key={product.id}
+                  onClick={() => addToCart(product)}
+                  className="text-left border border-slate-200 rounded-lg p-3 hover:border-copper-500 hover:shadow-sm transition"
+                >
+                  <div className="text-sm font-medium text-graphite-900 line-clamp-2 min-h-[2.5em]">{product.name}</div>
+                  <div className="text-xs text-graphite-500 font-mono mt-1">{product.code}</div>
+                  <div className="flex items-center justify-between mt-2">
+                    <span className="font-display font-semibold text-copper-600">{formatMoney(product.product_price)}</span>
+                    <span className={`text-xs ${isLowStock ? 'text-red-600' : 'text-graphite-400'}`}>
+                      {availableStock} in stock
+                    </span>
+                  </div>
+                  <div className="mt-1 text-[10px] text-graphite-500">
+                    Cost {formatMoney(product.product_cost)} · Standard profit {formatMoney(standardUnitProfit(product))}
+                  </div>
+                </button>
+              );
+            })}
             {products.length === 0 && <div className="col-span-full text-center text-graphite-500 py-8">No products found.</div>}
           </div>
         </Card>
@@ -803,11 +918,41 @@ export default function POS() {
           />
 
           <div className="flex gap-2 pt-1">
-            <Button type="button" variant="secondary" className="flex-1 justify-center" onClick={holdCart}>Hold</Button>
-            <Button type="button" className="flex-1 justify-center" onClick={checkout}>Charge</Button>
+            <Button type="button" variant="secondary" className="flex-1 justify-center" disabled={!!submitting} onClick={holdCart}>
+              {submitting === 'hold' ? 'Holding…' : 'Hold'}
+            </Button>
+            <Button type="button" className="flex-1 justify-center" disabled={!!submitting} onClick={checkout}>
+              {submitting === 'charge' ? 'Charging…' : 'Charge'}
+            </Button>
           </div>
         </div>
       </Card>
+
+      <Modal open={holdsOpen} onClose={() => setHoldsOpen(false)} title="Held Bills" width="max-w-xl">
+        {holds.length === 0 ? (
+          <p className="text-sm text-graphite-500 py-4 text-center">No held carts right now.</p>
+        ) : (
+          <div className="divide-y divide-slate-100 text-sm">
+            {holds.map((hold) => {
+              const total = (hold.items || []).reduce((sum, item) => sum + Number(item.quantity || 0) * Number(item.price || 0), 0);
+              return (
+                <div key={hold.id} className="py-3 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-mono text-xs font-semibold text-copper-700">{hold.reference_code || `#${hold.id}`}</div>
+                    <div className="text-xs text-graphite-600">
+                      {hold.Customer?.name || 'No customer selected'} · {(hold.items || []).length} item(s) · {formatMoney(total)}
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <Button type="button" className="px-2.5 py-1 text-xs" onClick={() => resumeHold(hold)}>Resume</Button>
+                    <Button type="button" variant="danger" className="px-2.5 py-1 text-xs" onClick={() => discardHold(hold)}>Discard</Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Modal>
 
       {lastReceipt && (
         <div className="lg:col-span-3">

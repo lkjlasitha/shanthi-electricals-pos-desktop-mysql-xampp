@@ -124,9 +124,15 @@ export default function Purchases() {
       WarehousesAPI.list({ per_page: 200 }),
       ProductsAPI.list({ per_page: 200 }),
     ]).then(([supplierResponse, warehouseResponse, productResponse]) => {
+      const warehouseRows = asList(warehouseResponse);
       setSuppliers(asList(supplierResponse));
-      setWarehouses(asList(warehouseResponse));
+      setWarehouses(warehouseRows);
       setProducts(asList(productResponse));
+      setWarehouseId((current) => {
+        if (current) return current;
+        const preferred = warehouseRows.find((w) => w.is_default) || warehouseRows[0];
+        return preferred ? String(preferred.id) : '';
+      });
     }).catch((requestError) => {
       setPageError(requestError.response?.data?.message || 'Purchase form data could not be loaded.');
     });
@@ -191,7 +197,8 @@ export default function Purchases() {
     setDate(todayISO());
     setSupplierInvoiceNumber('');
     setSupplierId('');
-    setWarehouseId('');
+    const preferredWarehouse = warehouses.find((w) => w.is_default) || warehouses[0];
+    setWarehouseId(preferredWarehouse ? String(preferredWarehouse.id) : '');
     setReceiptStatus('received');
     setDueDate('');
     setNotes('');

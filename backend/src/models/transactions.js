@@ -32,7 +32,16 @@ const Purchase = sequelize.define('Purchase', {
   notes: { type: DataTypes.TEXT, allowNull: true },
   reference_code: { type: DataTypes.STRING, allowNull: true, unique: true },
   created_by: { type: DataTypes.INTEGER, allowNull: true },
-}, { tableName: 'purchases' });
+}, {
+  tableName: 'purchases',
+  indexes: [
+    { fields: ['date'] },
+    { fields: ['supplier_id', 'date'] },
+    { fields: ['warehouse_id', 'date'] },
+    { fields: ['status', 'payment_status', 'due_date'] },
+    { fields: ['supplier_id', 'supplier_invoice_number'] },
+  ],
+});
 
 const PurchaseItem = sequelize.define('PurchaseItem', {
   purchase_id: { type: DataTypes.INTEGER, allowNull: false },
@@ -51,7 +60,13 @@ const PurchaseItem = sequelize.define('PurchaseItem', {
   // that has actually increased warehouse stock.
   received_quantity: { type: DataTypes.DOUBLE, allowNull: false, defaultValue: 0 },
   sub_total: money(),
-}, { tableName: 'purchase_items' });
+}, {
+  tableName: 'purchase_items',
+  indexes: [
+    { fields: ['purchase_id'] },
+    { fields: ['product_id'] },
+  ],
+});
 
 const PurchasePayment = sequelize.define('PurchasePayment', {
   purchase_id: { type: DataTypes.INTEGER, allowNull: false },
@@ -77,7 +92,14 @@ const PurchaseReturn = sequelize.define('PurchaseReturn', {
   grand_total: money(),
   notes: { type: DataTypes.TEXT, allowNull: true },
   reference_code: { type: DataTypes.STRING, allowNull: true },
-}, { tableName: 'purchase_returns' });
+}, {
+  tableName: 'purchase_returns',
+  indexes: [
+    { fields: ['purchase_id'] },
+    { fields: ['warehouse_id', 'date'] },
+    { fields: ['supplier_id'] },
+  ],
+});
 
 const PurchaseReturnItem = sequelize.define('PurchaseReturnItem', {
   purchase_return_id: { type: DataTypes.INTEGER, allowNull: false },
@@ -85,7 +107,13 @@ const PurchaseReturnItem = sequelize.define('PurchaseReturnItem', {
   quantity: { type: DataTypes.DOUBLE, allowNull: false },
   unit_cost: money(),
   sub_total: money(),
-}, { tableName: 'purchase_return_items' });
+}, {
+  tableName: 'purchase_return_items',
+  indexes: [
+    { fields: ['purchase_return_id'] },
+    { fields: ['product_id'] },
+  ],
+});
 
 /* ============================================================
    SALES (POS)
@@ -108,7 +136,16 @@ const Sale = sequelize.define('Sale', {
   note: { type: DataTypes.TEXT, allowNull: true },
   reference_code: { type: DataTypes.STRING, allowNull: true, unique: true },
   created_by: { type: DataTypes.INTEGER, allowNull: true },
-}, { tableName: 'sales' });
+}, {
+  tableName: 'sales',
+  indexes: [
+    { fields: ['date'] },
+    { fields: ['customer_id', 'date'] },
+    { fields: ['warehouse_id', 'date'] },
+    { fields: ['payment_status', 'due_date'] },
+    { fields: ['pos_register_id'] },
+  ],
+});
 
 const SaleItem = sequelize.define('SaleItem', {
   sale_id: { type: DataTypes.INTEGER, allowNull: false },
@@ -139,7 +176,13 @@ const SaleItem = sequelize.define('SaleItem', {
   unit_quantity: { type: DataTypes.DOUBLE, allowNull: true },
   quantity: { type: DataTypes.DOUBLE, allowNull: false },
   sub_total: money(),
-}, { tableName: 'sale_items' });
+}, {
+  tableName: 'sale_items',
+  indexes: [
+    { fields: ['sale_id'] },
+    { fields: ['product_id'] },
+  ],
+});
 
 const SalesPayment = sequelize.define('SalesPayment', {
   sale_id: { type: DataTypes.INTEGER, allowNull: false },
@@ -153,7 +196,15 @@ const SalesPayment = sequelize.define('SalesPayment', {
   reference: { type: DataTypes.STRING, allowNull: true },
   note: { type: DataTypes.TEXT, allowNull: true },
   paid_on: { type: DataTypes.DATEONLY, allowNull: false },
-}, { tableName: 'sales_payments' });
+}, {
+  tableName: 'sales_payments',
+  indexes: [
+    { fields: ['sale_id'] },
+    { fields: ['customer_payment_id'] },
+    { fields: ['pos_register_id', 'paying_method'] },
+    { fields: ['paid_on'] },
+  ],
+});
 
 const SaleReturn = sequelize.define('SaleReturn', {
   sale_id: { type: DataTypes.INTEGER, allowNull: false },
@@ -163,7 +214,14 @@ const SaleReturn = sequelize.define('SaleReturn', {
   grand_total: money(),
   notes: { type: DataTypes.TEXT, allowNull: true },
   reference_code: { type: DataTypes.STRING, allowNull: true },
-}, { tableName: 'sale_returns' });
+}, {
+  tableName: 'sale_returns',
+  indexes: [
+    { fields: ['sale_id'] },
+    { fields: ['warehouse_id', 'date'] },
+    { fields: ['customer_id'] },
+  ],
+});
 
 const SaleReturnItem = sequelize.define('SaleReturnItem', {
   sale_return_id: { type: DataTypes.INTEGER, allowNull: false },
@@ -172,7 +230,13 @@ const SaleReturnItem = sequelize.define('SaleReturnItem', {
   sold_quantity: { type: DataTypes.DOUBLE, allowNull: true },
   unit_price: money(),
   sub_total: money(),
-}, { tableName: 'sale_return_items' });
+}, {
+  tableName: 'sale_return_items',
+  indexes: [
+    { fields: ['sale_return_id'] },
+    { fields: ['product_id'] },
+  ],
+});
 
 /* ============================================================
    STOCK MOVEMENTS: TRANSFERS & ADJUSTMENTS
@@ -187,7 +251,14 @@ const Transfer = sequelize.define('Transfer', {
   notes: { type: DataTypes.TEXT, allowNull: true },
   reference_code: { type: DataTypes.STRING, allowNull: true },
   created_by: { type: DataTypes.INTEGER, allowNull: true },
-}, { tableName: 'transfers' });
+}, {
+  tableName: 'transfers',
+  indexes: [
+    { fields: ['date'] },
+    { fields: ['from_warehouse_id'] },
+    { fields: ['to_warehouse_id'] },
+  ],
+});
 
 const TransferItem = sequelize.define('TransferItem', {
   transfer_id: { type: DataTypes.INTEGER, allowNull: false },
@@ -195,7 +266,13 @@ const TransferItem = sequelize.define('TransferItem', {
   quantity: { type: DataTypes.DOUBLE, allowNull: false },
   purchase_cost: money(),
   sub_total: money(),
-}, { tableName: 'transfer_items' });
+}, {
+  tableName: 'transfer_items',
+  indexes: [
+    { fields: ['transfer_id'] },
+    { fields: ['product_id'] },
+  ],
+});
 
 const Adjustment = sequelize.define('Adjustment', {
   date: { type: DataTypes.DATEONLY, allowNull: false },
@@ -203,14 +280,26 @@ const Adjustment = sequelize.define('Adjustment', {
   notes: { type: DataTypes.TEXT, allowNull: true },
   reference_code: { type: DataTypes.STRING, allowNull: true },
   created_by: { type: DataTypes.INTEGER, allowNull: true },
-}, { tableName: 'adjustments' });
+}, {
+  tableName: 'adjustments',
+  indexes: [
+    { fields: ['date'] },
+    { fields: ['warehouse_id', 'date'] },
+  ],
+});
 
 const AdjustmentItem = sequelize.define('AdjustmentItem', {
   adjustment_id: { type: DataTypes.INTEGER, allowNull: false },
   product_id: { type: DataTypes.INTEGER, allowNull: false },
   type: { type: DataTypes.ENUM('addition', 'subtraction'), allowNull: false },
   quantity: { type: DataTypes.DOUBLE, allowNull: false },
-}, { tableName: 'adjustment_items' });
+}, {
+  tableName: 'adjustment_items',
+  indexes: [
+    { fields: ['adjustment_id'] },
+    { fields: ['product_id'] },
+  ],
+});
 
 /* ============================================================
    QUOTATIONS & HOLDS
@@ -232,7 +321,15 @@ const Quotation = sequelize.define('Quotation', {
   // quotation list/detail can link straight to the resulting invoice.
   converted_sale_id: { type: DataTypes.INTEGER, allowNull: true },
   created_by: { type: DataTypes.INTEGER, allowNull: true },
-}, { tableName: 'quotations' });
+}, {
+  tableName: 'quotations',
+  indexes: [
+    { fields: ['status', 'valid_until'] },
+    { fields: ['customer_id'] },
+    { fields: ['warehouse_id'] },
+    { fields: ['date'] },
+  ],
+});
 
 const QuotationItem = sequelize.define('QuotationItem', {
   quotation_id: { type: DataTypes.INTEGER, allowNull: false },
@@ -258,7 +355,13 @@ const QuotationItem = sequelize.define('QuotationItem', {
   unit_quantity: { type: DataTypes.DOUBLE, allowNull: true },
   quantity: { type: DataTypes.DOUBLE, allowNull: false },
   sub_total: money(),
-}, { tableName: 'quotation_items' });
+}, {
+  tableName: 'quotation_items',
+  indexes: [
+    { fields: ['quotation_id'] },
+    { fields: ['product_id'] },
+  ],
+});
 
 /* ============================================================
    CUSTOMER ACCOUNT PAYMENTS (advanced customer pipeline)
@@ -279,7 +382,14 @@ const CustomerPayment = sequelize.define('CustomerPayment', {
   note: { type: DataTypes.TEXT, allowNull: true },
   paid_on: { type: DataTypes.DATEONLY, allowNull: false },
   created_by: { type: DataTypes.INTEGER, allowNull: true },
-}, { tableName: 'customer_payments' });
+}, {
+  tableName: 'customer_payments',
+  indexes: [
+    { fields: ['customer_id', 'paid_on'] },
+    { fields: ['paid_on'] },
+    { fields: ['pos_register_id', 'paying_method'] },
+  ],
+});
 
 const Hold = sequelize.define('Hold', {
   warehouse_id: { type: DataTypes.INTEGER, allowNull: false },
@@ -287,14 +397,26 @@ const Hold = sequelize.define('Hold', {
   note: { type: DataTypes.TEXT, allowNull: true },
   reference_code: { type: DataTypes.STRING, allowNull: true },
   created_by: { type: DataTypes.INTEGER, allowNull: true },
-}, { tableName: 'holds' });
+}, {
+  tableName: 'holds',
+  indexes: [
+    { fields: ['warehouse_id'] },
+    { fields: ['customer_id'] },
+  ],
+});
 
 const HoldItem = sequelize.define('HoldItem', {
   hold_id: { type: DataTypes.INTEGER, allowNull: false },
   product_id: { type: DataTypes.INTEGER, allowNull: false },
   quantity: { type: DataTypes.DOUBLE, allowNull: false },
   price: money(),
-}, { tableName: 'hold_items' });
+}, {
+  tableName: 'hold_items',
+  indexes: [
+    { fields: ['hold_id'] },
+    { fields: ['product_id'] },
+  ],
+});
 
 /* ============================================================
    POS REGISTER (cash drawer per shift)
@@ -309,7 +431,13 @@ const POSRegister = sequelize.define('POSRegister', {
   opened_at: { type: DataTypes.DATE, allowNull: false },
   closed_at: { type: DataTypes.DATE, allowNull: true },
   notes: { type: DataTypes.TEXT, allowNull: true },
-}, { tableName: 'pos_registers' });
+}, {
+  tableName: 'pos_registers',
+  indexes: [
+    { fields: ['user_id', 'status'] },
+    { fields: ['warehouse_id', 'status'] },
+  ],
+});
 
 /* ============================================================
    EXPENSES
@@ -326,7 +454,14 @@ const Expense = sequelize.define('Expense', {
   date: { type: DataTypes.DATEONLY, allowNull: false },
   amount: money(),
   notes: { type: DataTypes.TEXT, allowNull: true },
-}, { tableName: 'expenses' });
+}, {
+  tableName: 'expenses',
+  indexes: [
+    { fields: ['date'] },
+    { fields: ['warehouse_id', 'date'] },
+    { fields: ['expense_category_id'] },
+  ],
+});
 
 /* ============================================================
    COUPONS

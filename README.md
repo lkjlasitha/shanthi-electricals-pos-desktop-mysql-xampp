@@ -61,9 +61,7 @@ TLS, authentication, parsing, refusal, or timeout detail without printing secret
 If both files define the URI, `backend/.env` takes precedence over the project-root
 `.env`; an OS or Electron-provided environment variable takes precedence over both.
 
-If Node reports `querySrv ECONNREFUSED` while an explicit public-DNS test works,
-add the following optional setting to `backend/.env`. It changes DNS resolution
-for this Node/Electron process only and does not modify Windows network settings:
+The backend and Electron desktop setup automatically detect broken Windows local DNS stubs (such as `127.0.0.1` or `fec0::` causing `querySrv ECONNREFUSED`) and seamlessly fall back to public DNS resolvers (`8.8.8.8`, `1.1.1.1`) and DNS-over-HTTPS seedlist resolution. You can also specify custom DNS resolver IPs either in the desktop setup screen or via `backend/.env` (affecting this Node/Electron process only without modifying Windows network settings):
 
 ```dotenv
 MONGODB_DNS_SERVERS=8.8.8.8,1.1.1.1

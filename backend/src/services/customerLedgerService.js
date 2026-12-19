@@ -1,4 +1,5 @@
 const { Customer, Sale, CustomerPayment } = require('../models/associations');
+const { todayISO } = require('../utils/date');
 
 function asNumber(value) {
   const number = Number(value || 0);
@@ -69,63 +70,129 @@ function planCustomerPayment({ amount, opening_balance_due, sales = [] }) {
 // Customers list (badges) and the Accounts Receivable view.
 async function listCustomerBalances({ onlyOutstanding = false } = {}) {
   const [customers, sales, payments] = await Promise.all([
-    Customer.findAll({ order: [['name', 'ASC']] }), Sale.findAll(), CustomerPayment.findAll(),
+    Customer.findAll({ order: [['name', 'ASC']] }),
+    Sale.findAll({ attributes: ['id', 'customer_id', 'grand_total', 'paid_amount', 'due_date', 'date'] }),
+    CustomerPayment.findAll({ attributes: ['id', 'customer_id', 'amount', 'opening_balance_amount', 'paid_on'] }),
   ]);
-  const today = new Date().toISOString().slice(0, 10);
-  const rows = customers.map((customer) => {
-    const customerSales = sales.filter((sale) => Number(sale.customer_id) === Number(customer.id));
-    const customerPayments = payments.filter((payment) => Number(payment.customer_id) === Number(customer.id));
-    const openSales = customerSales.map((sale) => ({ sale, due: Math.max(0, asNumber(sale.grand_total) - asNumber(sale.paid_amount)) })).filter((row) => row.due > 0.005);
-    return {
-      ...customer.toJSON(),
-      sales_due: openSales.reduce((sum, row) => sum + row.due, 0),
-      account_payments: customerPayments.reduce((sum, row) => sum + asNumber(row.amount), 0),
-      opening_payments: customerPayments.reduce((sum, row) => sum + asNumber(row.opening_balance_amount ?? row.amount), 0),
-      total_purchases: customerSales.reduce((sum, sale) => sum + asNumber(sale.grand_total), 0),
-      invoice_count: customerSales.length,
-      unpaid_invoice_count: openSales.length,
-      overdue_due: openSales.filter(({ sale }) => sale.due_date && sale.due_date < today).reduce((sum, row) => sum + row.due, 0),
-      oldest_due_date: openSales.map(({ sale }) => sale.due_date).filter(Boolean).sort()[0] || null,
-      last_purchase_date: customerSales.map((sale) => sale.date).filter(Boolean).sort().at(-1) || null,
-      last_account_payment_date: customerPayments.map((payment) => payment.paid_on).filter(Boolean).sort().at(-1) || null,
-    };
-  });
+  const today = todayISO();
 
-  const withDue = rows.map((row) => {
-    const due = computeCustomerDue(row);
+  const salesByCustomer = new Map();
+  for (const sale of sales) {
+    const key = Number(sale.customer_id);
+    if (!salesByCustomer.has(key)) salesByCustomer.set(key, []);
+    salesByCustomer.get(key).push(sale);
+  }
+
+  const paymentsByCustomer = new Map();
+  for (const payment of payments) {
+    const key = Number(payment.customer_id);
+    if (!paymentsByCustomer.has(key)) paymentsByCustomer.set(key, []);
+    paymentsByCustomer.get(key).push(payment);
+  }
+
+  const withDue = customers.map((customer) => {
+    const customerId = Number(customer.id);
+    const customerSales = salesByCustomer.get(customerId) || [];
+    const customerPayments = paymentsByCustomer.get(customerId) || [];
+
+    let salesDueRaw = 0;
+    let totalPurchases = 0;
+    let unpaidCount = 0;
+    let overdueDue = 0;
+    let oldestDueDate = null;
+    let lastPurchaseDate = null;
+
+    for (const sale of customerSales) {
+      const grandTotal = asNumber(sale.grand_total);
+      const due = Math.max(0, grandTotal - asNumber(sale.paid_amount));
+      totalPurchases += grandTotal;
+      if (sale.date && (!lastPurchaseDate || sale.date > lastPurchaseDate)) {
+        lastPurchaseDate = sale.date;
+      }
+      if (due > 0.005) {
+        salesDueRaw += due;
+        unpaidCount += 1;
+        if (sale.due_date) {
+          if (sale.due_date < today) overdueDue += due;
+          if (!oldestDueDate || sale.due_date < oldestDueDate) oldestDueDate = sale.due_date;
+        }
+      }
+    }
+
+    let accountPayments = 0;
+    let openingPayments = 0;
+    let lastAccountPaymentDate = null;
+    for (const payment of customerPayments) {
+      accountPayments += asNumber(payment.amount);
+      openingPayments += asNumber(payment.opening_balance_amount ?? payment.amount);
+      if (payment.paid_on && (!lastAccountPaymentDate || payment.paid_on > lastAccountPaymentDate)) {
+        lastAccountPaymentDate = payment.paid_on;
+      }
+    }
+
+    const json = customer.toJSON();
+    const due = computeCustomerDue({
+      opening_balance: json.opening_balance,
+      sales_due: salesDueRaw,
+      opening_payments: openingPayments,
+    });
+
     return {
-      ...row,
-      credit_limit: row.credit_limit === null ? null : asNumber(row.credit_limit),
-      opening_balance: asNumber(row.opening_balance),
-      total_purchases: asNumber(row.total_purchases),
-      invoice_count: Number(row.invoice_count || 0),
-      unpaid_invoice_count: Number(row.unpaid_invoice_count || 0),
+      ...json,
+      account_payments: accountPayments,
+      opening_payments: openingPayments,
+      credit_limit: json.credit_limit === null ? null : asNumber(json.credit_limit),
+      opening_balance: asNumber(json.opening_balance),
+      total_purchases: totalPurchases,
+      invoice_count: customerSales.length,
+      unpaid_invoice_count: unpaidCount,
       sales_due: due.sales_due,
       opening_balance_due: due.opening_balance_due,
       total_due: due.total_due,
-      overdue_due: asNumber(row.overdue_due),
-      current_due: Math.max(0, due.total_due - asNumber(row.overdue_due)),
-      over_credit_limit: asNumber(row.credit_limit) > 0 && due.total_due > asNumber(row.credit_limit),
+      overdue_due: overdueDue,
+      oldest_due_date: oldestDueDate,
+      last_purchase_date: lastPurchaseDate,
+      last_account_payment_date: lastAccountPaymentDate,
+      current_due: Math.max(0, due.total_due - overdueDue),
+      over_credit_limit: asNumber(json.credit_limit) > 0 && due.total_due > asNumber(json.credit_limit),
     };
   });
 
   return onlyOutstanding ? withDue.filter((row) => row.total_due > 0.005) : withDue;
 }
 
-// Aggregate totals for the dashboard (fast, single-row query — no per-customer detail).
-async function getReceivablesTotals() {
-  const balances = await listCustomerBalances();
-  const salesDue = balances.reduce((sum, row) => sum + row.sales_due, 0);
-  const openingDue = balances.reduce((sum, row) => sum + row.opening_balance_due, 0);
-  const overdueDue = balances.reduce((sum, row) => sum + row.overdue_due, 0);
+function summarizeReceivablesFromBalances(balances = []) {
+  let salesDue = 0;
+  let openingDue = 0;
+  let overdueDue = 0;
+  let customersWithOpenSales = 0;
+  for (const row of balances) {
+    salesDue += asNumber(row.sales_due);
+    openingDue += asNumber(row.opening_balance_due);
+    overdueDue += asNumber(row.overdue_due);
+    if (asNumber(row.sales_due) > 0.005) customersWithOpenSales += 1;
+  }
   return {
     outstanding_receivables: salesDue + openingDue,
     outstanding_from_sales: salesDue,
     outstanding_from_opening_balance: openingDue,
     overdue_receivables: overdueDue,
     current_receivables: Math.max(0, salesDue + openingDue - overdueDue),
-    customers_with_open_sales: balances.filter((row) => row.sales_due > 0.005).length,
+    customers_with_open_sales: customersWithOpenSales,
   };
 }
 
-module.exports = { computeCustomerDue, planCustomerPayment, listCustomerBalances, getReceivablesTotals, asNumber };
+// Aggregate totals for the dashboard and receivables header.
+async function getReceivablesTotals() {
+  const balances = await listCustomerBalances();
+  return summarizeReceivablesFromBalances(balances);
+}
+
+module.exports = {
+  computeCustomerDue,
+  planCustomerPayment,
+  listCustomerBalances,
+  summarizeReceivablesFromBalances,
+  getReceivablesTotals,
+  asNumber,
+};

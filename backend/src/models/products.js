@@ -38,7 +38,16 @@ const Product = sequelize.define('Product', {
   tax_type: { type: DataTypes.ENUM('exclusive', 'inclusive'), defaultValue: 'exclusive' },
   is_active: { type: DataTypes.BOOLEAN, defaultValue: true },
   notes: { type: DataTypes.TEXT, allowNull: true },
-}, { tableName: 'products' });
+}, {
+  tableName: 'products',
+  indexes: [
+    { fields: ['is_active', 'id'] },
+    { fields: ['is_active', 'product_category_id'] },
+    { fields: ['is_active', 'brand_id'] },
+    { fields: ['main_product_id'] },
+    { fields: ['name'] },
+  ],
+});
 
 
 // Auditable history for every cost/selling-price change. This keeps old
@@ -72,14 +81,23 @@ const Variation = sequelize.define('Variation', {
 const VariationType = sequelize.define('VariationType', {
   variation_id: { type: DataTypes.INTEGER, allowNull: false },
   name: { type: DataTypes.STRING, allowNull: false }, // e.g. "9W", "Red"
-}, { tableName: 'variation_types' });
+}, {
+  tableName: 'variation_types',
+  indexes: [{ fields: ['variation_id', 'name'] }],
+});
 
 const VariationProduct = sequelize.define('VariationProduct', {
   main_product_id: { type: DataTypes.INTEGER, allowNull: true },
   product_id: { type: DataTypes.INTEGER, allowNull: false },
   variation_id: { type: DataTypes.INTEGER, allowNull: false },
   variation_type_id: { type: DataTypes.INTEGER, allowNull: false },
-}, { tableName: 'variation_products' });
+}, {
+  tableName: 'variation_products',
+  indexes: [
+    { fields: ['product_id'] },
+    { fields: ['main_product_id'] },
+  ],
+});
 
 // Per-warehouse stock quantity for a product
 const ManageStock = sequelize.define('ManageStock', {
@@ -88,7 +106,10 @@ const ManageStock = sequelize.define('ManageStock', {
   quantity: { type: DataTypes.DOUBLE, allowNull: false, defaultValue: 0 },
 }, {
   tableName: 'manage_stocks',
-  indexes: [{ unique: true, fields: ['warehouse_id', 'product_id'] }],
+  indexes: [
+    { unique: true, fields: ['warehouse_id', 'product_id'] },
+    { fields: ['product_id'] },
+  ],
 });
 
 module.exports = {

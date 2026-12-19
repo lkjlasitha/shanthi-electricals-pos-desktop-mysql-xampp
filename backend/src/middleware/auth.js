@@ -1,5 +1,14 @@
 const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
 const { User, Role, Warehouse } = require('../models/associations');
+
+const AUTH_CACHE_TTL_MS = 15_000;
+const authUserCache = new Map();
+const defaultUserFindOne = User.findOne;
+
+function invalidateAuthCache() {
+  authUserCache.clear();
+}
 
 // Verifies the JWT and attaches req.user (with role + permissions) to the request.
 async function authenticate(req, res, next) {
@@ -16,19 +25,44 @@ async function authenticate(req, res, next) {
   }
 
   try {
-    const query = payload.sub
-      ? { where: { _id: payload.sub } }
-      : { where: { id: Number(payload.id) } };
-    if (!payload.sub && !Number.isSafeInteger(Number(payload.id))) {
-      return res.status(401).json({ message: 'Invalid authentication token identity', code: 'AUTH_IDENTITY_INVALID' });
+    let cacheKey;
+    let query;
+    if (payload.sub) {
+      if (!mongoose.Types.ObjectId.isValid(String(payload.sub))) {
+        return res.status(401).json({ message: 'Invalid authentication token identity', code: 'AUTH_IDENTITY_INVALID' });
+      }
+      cacheKey = `sub:${payload.sub}`;
+      query = { where: { _id: payload.sub } };
+    } else {
+      const numericId = Number(payload.id);
+      if (!Number.isSafeInteger(numericId) || numericId <= 0) {
+        return res.status(401).json({ message: 'Invalid authentication token identity', code: 'AUTH_IDENTITY_INVALID' });
+      }
+      cacheKey = `id:${numericId}`;
+      query = { where: { id: numericId } };
     }
+
+    const canUseCache = User.findOne === defaultUserFindOne;
+    if (canUseCache) {
+      const cached = authUserCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        req.user = cached.user;
+        return next();
+      }
+    }
+
     const user = await User.findOne({
       ...query,
       include: [{ model: Role }, { model: Warehouse }],
       attributes: { exclude: ['password'] },
     });
     if (!user || user.status !== 'active') {
+      authUserCache.delete(cacheKey);
       return res.status(401).json({ message: 'Invalid or inactive user', code: 'AUTH_USER_INVALID' });
+    }
+    if (canUseCache) {
+      if (authUserCache.size > 200) authUserCache.clear();
+      authUserCache.set(cacheKey, { user, expiresAt: Date.now() + AUTH_CACHE_TTL_MS });
     }
     req.user = user;
     return next();
@@ -51,4 +85,4 @@ function requirePermission(...permissionKeys) {
   };
 }
 
-module.exports = { authenticate, requirePermission };
+module.exports = { authenticate, requirePermission, invalidateAuthCache };

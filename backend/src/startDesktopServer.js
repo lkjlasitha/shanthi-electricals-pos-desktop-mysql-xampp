@@ -11,7 +11,6 @@ async function startDesktopServer({ frontendDirectory, bootstrapAdmin } = {}) {
 
   try {
     await sequelize.authenticate();
-    await sequelize.sync({ alter: false });
     await migrateSchema({ verbose: true });
     await bootstrapShopData({ admin: bootstrapAdmin, requireAdmin: true });
   } catch (error) {

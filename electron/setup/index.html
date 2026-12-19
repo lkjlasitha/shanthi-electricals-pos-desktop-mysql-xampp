@@ -36,6 +36,11 @@
             </div>
             <small>Use a local replica set or MongoDB Atlas. Transactions require a replica set or sharded cluster.</small>
           </label>
+          <label class="wide">
+            <span>DNS servers for Atlas SRV lookup (optional)</span>
+            <input id="mongo-dns" type="text" placeholder="Automatic (falls back to 8.8.8.8, 1.1.1.1 &amp; DoH when Windows DNS refuses SRV)" autocomplete="off" />
+            <small>Leave blank for automatic DNS fallback, or enter comma-separated resolver IPs (for example 8.8.8.8, 1.1.1.1).</small>
+          </label>
         </div>
 
         <div class="action-row">

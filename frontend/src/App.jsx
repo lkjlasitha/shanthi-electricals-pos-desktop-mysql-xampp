@@ -38,7 +38,9 @@ export default function App() {
       const target = event.target;
       if (!isTextControl(target) || target.disabled) return;
 
-      window.shanthiDesktop?.ensureKeyboardFocus?.();
+      if (!document.hasFocus()) {
+        window.shanthiDesktop?.ensureKeyboardFocus?.();
+      }
       window.requestAnimationFrame(() => {
         // The normal pointer action usually focuses the field. Only repair it
         // when Chromium failed to do so, preserving cursor/selection behavior.
@@ -86,9 +88,9 @@ export default function App() {
         <Route path="/customers/:id" element={<CustomerProfile />} />
         <Route path="/suppliers" element={<Suppliers />} />
         <Route path="/expenses" element={<Expenses />} />
-        <Route path="/reports" element={<Reports />} />
-        <Route path="/settings" element={<Settings />} />
-        <Route path="/users" element={<Users />} />
+        <Route path="/reports" element={<ProtectedRoute permission="reports.view"><Reports /></ProtectedRoute>} />
+        <Route path="/settings" element={<ProtectedRoute permission="settings.manage"><Settings /></ProtectedRoute>} />
+        <Route path="/users" element={<ProtectedRoute permission="users.manage"><Users /></ProtectedRoute>} />
       </Route>
 
       <Route path="*" element={<Navigate to="/" replace />} />

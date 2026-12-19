@@ -13,7 +13,6 @@ async function start() {
     await ensureDatabaseExists();
     await sequelize.authenticate();
     console.log('Database connected');
-    await sequelize.sync({ alter: false });
     await migrateSchema({ verbose: true });
     await ensureDefaultSettings();
 

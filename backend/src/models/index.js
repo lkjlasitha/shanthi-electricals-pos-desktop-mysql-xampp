@@ -22,7 +22,14 @@ const User = sequelize.define('User', {
   status: { type: DataTypes.ENUM('active', 'inactive'), defaultValue: 'active' },
   role_id: { type: DataTypes.INTEGER, allowNull: false },
   warehouse_id: { type: DataTypes.INTEGER, allowNull: true }, // primary/assigned warehouse for cashiers
-}, { tableName: 'users' });
+}, {
+  tableName: 'users',
+  indexes: [
+    { fields: ['role_id'] },
+    { fields: ['warehouse_id'] },
+    { fields: ['status'] },
+  ],
+});
 
 /* ============================================================
    MASTER DATA
@@ -62,7 +69,10 @@ const Unit = sequelize.define('Unit', {
   base_unit_id: { type: DataTypes.INTEGER, allowNull: false },
   operator: { type: DataTypes.ENUM('*', '/'), defaultValue: '*' },
   operation_value: { type: DataTypes.DOUBLE, defaultValue: 1 }, // conversion factor vs base unit
-}, { tableName: 'units' });
+}, {
+  tableName: 'units',
+  indexes: [{ fields: ['base_unit_id'] }],
+});
 
 const Currency = sequelize.define('Currency', {
   name: { type: DataTypes.STRING, allowNull: false }, // Sri Lankan Rupee
@@ -93,7 +103,15 @@ const Customer = sequelize.define('Customer', {
   payment_terms_days: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 30 },
   is_active: { type: DataTypes.BOOLEAN, defaultValue: true },
   notes: { type: DataTypes.TEXT, allowNull: true }, // free-form notes shown on the customer profile
-}, { tableName: 'customers' });
+}, {
+  tableName: 'customers',
+  indexes: [
+    { fields: ['name'] },
+    { fields: ['phone'] },
+    { fields: ['customer_type'] },
+    { fields: ['is_active'] },
+  ],
+});
 
 const Supplier = sequelize.define('Supplier', {
   name: { type: DataTypes.STRING, allowNull: false },
@@ -106,7 +124,13 @@ const Supplier = sequelize.define('Supplier', {
   // Default credit period for new supplier bills. Every purchase stores its
   // own due-date snapshot, so changing these terms does not rewrite history.
   payment_terms_days: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 30 },
-}, { tableName: 'suppliers' });
+}, {
+  tableName: 'suppliers',
+  indexes: [
+    { fields: ['name'] },
+    { fields: ['phone'] },
+  ],
+});
 
 // Single-row key/value business settings table.
 // Settings may include a base64 business-logo data URI.

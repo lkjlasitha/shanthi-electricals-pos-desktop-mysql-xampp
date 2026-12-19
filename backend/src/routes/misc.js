@@ -29,10 +29,10 @@ router.delete('/expense-categories/:id', requirePermission('expenses.manage'), c
 router.get('/dashboard/summary', dashboardController.summary);
 
 // Reports
-router.get('/reports/sales', reportController.salesReport);
-router.get('/reports/purchases', reportController.purchaseReport);
-router.get('/reports/product-sales', reportController.productSalesReport);
-router.get('/reports/stock', reportController.stockReport);
+router.get('/reports/sales', requirePermission('reports.view'), reportController.salesReport);
+router.get('/reports/purchases', requirePermission('reports.view'), reportController.purchaseReport);
+router.get('/reports/product-sales', requirePermission('reports.view'), reportController.productSalesReport);
+router.get('/reports/stock', requirePermission('reports.view'), reportController.stockReport);
 router.get('/reports/:type/export', requirePermission('reports.view'), reportExportController.exportReport);
 
 // Settings (business info, tax defaults, invoice prefix, etc.)

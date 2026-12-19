@@ -2,7 +2,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { formatDatabaseError } = require('../src/config/databaseSetup');
 const {
+  buildSeedlistUriFromSrvRecords,
+  connectWithMongoDnsFallback,
   formatMongoError,
+  isSrvDnsLookupError,
   parseMongoUri,
   publicMongoTarget,
   redactSecrets,
@@ -33,4 +36,45 @@ test('rejects common invalid MongoDB URI configurations before connecting', () =
   assert.throws(() => parseMongoUri('mongodb+srv://cluster.test:27017/shop'), /must not specify a port/i);
   assert.throws(() => parseMongoUri('mongodb+srv://user:<password>@cluster.test/shop'), /placeholder/i);
   assert.throws(() => parseMongoUri('mongodb://db.test/bad%ZZ'), /percent encoding/i);
+});
+
+test('expands SRV and TXT records into a standard TLS MongoDB seedlist URI', () => {
+  const expanded = buildSeedlistUriFromSrvRecords(
+    'mongodb+srv://shanthiPOS:secret%231@shanthaelectricals.pzjeaz6.mongodb.net/electro_pos?appName=shanthaElectricals',
+    [
+      { priority: 0, weight: 0, port: 27017, name: 'ac-shard-00-01.pzjeaz6.mongodb.net.' },
+      { priority: 0, weight: 0, port: 27017, name: 'ac-shard-00-00.pzjeaz6.mongodb.net.' },
+    ],
+    ['authSource=admin&replicaSet=atlas-xyz-shard-0']
+  );
+  assert.equal(
+    expanded,
+    'mongodb://shanthiPOS:secret%231@ac-shard-00-00.pzjeaz6.mongodb.net:27017,ac-shard-00-01.pzjeaz6.mongodb.net:27017/electro_pos?tls=true&authSource=admin&replicaSet=atlas-xyz-shard-0&appName=shanthaElectricals'
+  );
+  assert.throws(
+    () => buildSeedlistUriFromSrvRecords(
+      'mongodb+srv://u:p@shanthaelectricals.pzjeaz6.mongodb.net/electro_pos',
+      [{ priority: 0, weight: 0, port: 27017, name: 'evil.attacker.example.' }],
+      []
+    ),
+    /does not match parent domain/i
+  );
+});
+
+test('automatically retries SRV connection with public DNS fallback on querySrv ECONNREFUSED', async () => {
+  const attempts = [];
+  const srvError = new Error('querySrv ECONNREFUSED _mongodb._tcp.shanthaelectricals.pzjeaz6.mongodb.net');
+  assert.equal(isSrvDnsLookupError(srvError), true);
+
+  const result = await connectWithMongoDnsFallback(
+    'mongodb+srv://u:p@shanthaelectricals.pzjeaz6.mongodb.net/electro_pos',
+    async (resolvedUri) => {
+      attempts.push(resolvedUri);
+      if (attempts.length === 1) throw srvError;
+      return { connected: true, uri: resolvedUri };
+    },
+    { dnsServers: '' }
+  );
+  assert.equal(result.connected, true);
+  assert.equal(attempts.length, 2);
 });

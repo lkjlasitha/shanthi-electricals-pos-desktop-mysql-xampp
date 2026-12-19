@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ProductsAPI, CategoriesAPI, BrandsAPI, UnitsAPI, WarehousesAPI } from '../../api/endpoints';
 import { Button, PageHeader, Modal, Card, Field, inputClass } from '../../components/ui.jsx';
@@ -56,6 +56,8 @@ export default function Products() {
   const [priceError, setPriceError] = useState('');
   const [historyLoading, setHistoryLoading] = useState(false);
   const [savingPrice, setSavingPrice] = useState(false);
+  const requestSeqRef = useRef(0);
+  const hasLoadedOnceRef = useRef(false);
 
   const loadLookups = () => {
     Promise.all([
@@ -69,14 +71,31 @@ export default function Products() {
     }).catch((requestError) => setPageError(requestError.response?.data?.message || 'Product form data could not be loaded.'));
   };
 
-  const loadProducts = () => {
-    setLoading(true);
+  const loadProducts = useCallback((query = search) => {
+    const seq = ++requestSeqRef.current;
+    if (!hasLoadedOnceRef.current) setLoading(true);
     setPageError('');
-    ProductsAPI.list({ search, per_page: 100 }).then((r) => setProducts(r.data.data || r.data)).catch((requestError) => setPageError(requestError.response?.data?.message || 'Products could not be loaded.')).finally(() => setLoading(false));
-  };
+    ProductsAPI.list({ search: query || undefined, per_page: 100 })
+      .then((r) => {
+        if (seq !== requestSeqRef.current) return;
+        setProducts(r.data.data || r.data);
+        hasLoadedOnceRef.current = true;
+      })
+      .catch((requestError) => {
+        if (seq !== requestSeqRef.current) return;
+        setPageError(requestError.response?.data?.message || 'Products could not be loaded.');
+      })
+      .finally(() => {
+        if (seq === requestSeqRef.current) setLoading(false);
+      });
+  }, [search]);
 
   useEffect(loadLookups, []);
-  useEffect(() => { loadProducts(); /* eslint-disable-next-line */ }, [search]);
+  useEffect(() => {
+    const delay = hasLoadedOnceRef.current && search ? 220 : 0;
+    const timer = setTimeout(() => loadProducts(search), delay);
+    return () => clearTimeout(timer);
+  }, [loadProducts, search]);
 
   const openCreate = async () => {
     setEditing(null);

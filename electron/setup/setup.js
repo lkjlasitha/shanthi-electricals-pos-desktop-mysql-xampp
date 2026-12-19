@@ -4,7 +4,10 @@ const state = { testing: false, completing: false };
 function setResult(message, type = '') {
   const target = byId('connection-result'); target.textContent = message || ''; target.className = `inline-result ${type}`.trim();
 }
-function databasePayload() { return { mode: 'mongodb', uri: byId('mongo-uri').value.trim() }; }
+function databasePayload() {
+  const dnsServers = byId('mongo-dns')?.value.trim() || '';
+  return { mode: 'mongodb', uri: byId('mongo-uri').value.trim(), ...(dnsServers ? { dnsServers } : {}) };
+}
 function adminPayload() {
   return { name: byId('admin-name').value.trim(), email: byId('admin-email').value.trim(), password: byId('admin-password').value, confirmPassword: byId('admin-confirm-password').value, phone: byId('admin-phone').value.trim() };
 }

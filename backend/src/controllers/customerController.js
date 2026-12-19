@@ -5,7 +5,7 @@ const { asyncHandler } = require('../utils/helpers');
 const { todayISO, daysBetweenISO } = require('../utils/date');
 const HttpError = require('../utils/httpError');
 const {
-  listCustomerBalances, computeCustomerDue, getReceivablesTotals, planCustomerPayment,
+  listCustomerBalances, computeCustomerDue, summarizeReceivablesFromBalances, planCustomerPayment,
 } = require('../services/customerLedgerService');
 
 const PAYMENT_METHODS = new Set(['cash', 'card', 'bank_transfer', 'cheque', 'other']);
@@ -14,9 +14,11 @@ const PAYMENT_METHODS = new Set(['cash', 'card', 'bank_transfer', 'cheque', 'oth
 // money, most owed first. This is the "who do we need to collect from"
 // screen that advanced POS systems ship as a dedicated pipeline.
 const receivables = asyncHandler(async (req, res) => {
-  const balances = await listCustomerBalances({ onlyOutstanding: true });
-  balances.sort((a, b) => b.total_due - a.total_due);
-  const totals = await getReceivablesTotals();
+  const allBalances = await listCustomerBalances({ onlyOutstanding: false });
+  const totals = summarizeReceivablesFromBalances(allBalances);
+  const balances = allBalances
+    .filter((row) => row.total_due > 0.005)
+    .sort((a, b) => b.total_due - a.total_due);
   res.json({ data: balances, totals });
 });
 

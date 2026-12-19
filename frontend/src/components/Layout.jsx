@@ -40,17 +40,24 @@ const NAV_SECTIONS = [
       { to: '/masterdata/units', label: 'Units', icon: '📏' },
       { to: '/warehouses', label: 'Warehouses', icon: '🏬' },
       { to: '/expenses', label: 'Expenses', icon: '💸' },
-      { to: '/reports', label: 'Reports', icon: '📊' },
-      { to: '/users', label: 'Staff & Roles', icon: '🔑' },
-      { to: '/settings', label: 'Settings', icon: '⚙️' },
+      { to: '/reports', label: 'Reports', icon: '📊', permission: 'reports.view' },
+      { to: '/users', label: 'Staff & Roles', icon: '🔑', permission: 'users.manage' },
+      { to: '/settings', label: 'Settings', icon: '⚙️', permission: 'settings.manage' },
     ],
   },
 ];
 
 export default function Layout() {
-  const { user, logout } = useAuth();
+  const { user, logout, hasPermission } = useAuth();
   const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(false);
+
+  const visibleSections = NAV_SECTIONS
+    .map((section) => ({
+      ...section,
+      items: section.items.filter((item) => !item.permission || hasPermission(item.permission)),
+    }))
+    .filter((section) => section.items.length > 0);
 
   const handleLogout = () => {
     logout();
@@ -66,7 +73,7 @@ export default function Layout() {
           {!collapsed && <span className="font-display font-semibold tracking-wide text-lg">Shanthi Electricals</span>}
         </div>
         <nav className="flex-1 overflow-y-auto py-3 px-2 space-y-5">
-          {NAV_SECTIONS.map((section) => (
+          {visibleSections.map((section) => (
             <div key={section.label}>
               {!collapsed && (
                 <div className="px-2 text-[10px] uppercase tracking-[0.15em] text-graphite-600 font-semibold mb-1">

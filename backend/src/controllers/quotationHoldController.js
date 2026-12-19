@@ -35,19 +35,20 @@ const listQuotations = asyncHandler(async (req, res) => {
     { where: { status: 'sent', valid_until: { [Op.lt]: todayISO() } } }
   );
   const where = {};
-  if (req.query.customer_id) where.customer_id = req.query.customer_id;
-  if (req.query.warehouse_id) where.warehouse_id = req.query.warehouse_id;
+  if (req.query.customer_id) where.customer_id = Number(req.query.customer_id);
+  if (req.query.warehouse_id) where.warehouse_id = Number(req.query.warehouse_id);
   if (req.query.status) where.status = req.query.status;
   const quotations = await Quotation.findAll({ where, include: quotationInclude, order: [['id', 'DESC']] });
   res.json({ data: quotations });
 });
 
 const getQuotation = asyncHandler(async (req, res) => {
+  const quotationId = Number(req.params.id);
   await Quotation.update(
     { status: 'expired' },
-    { where: { id: req.params.id, status: 'sent', valid_until: { [Op.lt]: todayISO() } } }
+    { where: { id: quotationId, status: 'sent', valid_until: { [Op.lt]: todayISO() } } }
   );
-  const quotation = await Quotation.findByPk(req.params.id, { include: quotationInclude });
+  const quotation = await Quotation.findByPk(quotationId, { include: quotationInclude });
   if (!quotation) return res.status(404).json({ message: 'Quotation not found' });
   res.json({ data: quotation });
 });
@@ -345,7 +346,7 @@ const holdInclude = [Warehouse, Customer, { model: HoldItem, as: 'items', includ
 
 const listHolds = asyncHandler(async (req, res) => {
   const where = {};
-  if (req.query.warehouse_id) where.warehouse_id = req.query.warehouse_id;
+  if (req.query.warehouse_id) where.warehouse_id = Number(req.query.warehouse_id);
   const holds = await Hold.findAll({ where, include: holdInclude, order: [['id', 'DESC']] });
   res.json({ data: holds });
 });

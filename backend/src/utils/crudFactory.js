@@ -1,5 +1,20 @@
 const { Op } = require('../config/db');
 const { asyncHandler } = require('./helpers');
+const { invalidateAuthCache } = require('../middleware/auth');
+
+const AUTH_SENSITIVE_TABLES = new Set(['roles', 'warehouses', 'users']);
+
+function stripImmutableFields(source) {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return {};
+  const clone = { ...source };
+  delete clone.id;
+  delete clone._id;
+  delete clone.created_at;
+  delete clone.updated_at;
+  delete clone.createdAt;
+  delete clone.updatedAt;
+  return clone;
+}
 
 /**
  * Builds standard list/get/create/update/delete handlers for a data model.
@@ -46,18 +61,20 @@ function crudFactory(model, options = {}) {
   });
 
   const create = asyncHandler(async (req, res) => {
-    let data = req.body;
-    if (options.beforeCreate) data = await options.beforeCreate(req, data);
+    let data = stripImmutableFields(req.body);
+    if (options.beforeCreate) data = stripImmutableFields(await options.beforeCreate(req, data));
     const record = await model.create(data);
+    if (AUTH_SENSITIVE_TABLES.has(model.tableName)) invalidateAuthCache();
     res.status(201).json({ data: record });
   });
 
   const update = asyncHandler(async (req, res) => {
     const record = await model.findByPk(req.params.id);
     if (!record) return res.status(404).json({ message: 'Not found' });
-    let data = req.body;
-    if (options.beforeUpdate) data = await options.beforeUpdate(req, data, record);
+    let data = stripImmutableFields(req.body);
+    if (options.beforeUpdate) data = stripImmutableFields(await options.beforeUpdate(req, data, record));
     await record.update(data);
+    if (AUTH_SENSITIVE_TABLES.has(model.tableName)) invalidateAuthCache();
     res.json({ data: record });
   });
 
@@ -65,6 +82,7 @@ function crudFactory(model, options = {}) {
     const record = await model.findByPk(req.params.id);
     if (!record) return res.status(404).json({ message: 'Not found' });
     await record.destroy();
+    if (AUTH_SENSITIVE_TABLES.has(model.tableName)) invalidateAuthCache();
     res.json({ message: 'Deleted' });
   });
 

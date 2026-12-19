@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, PageHeader, Modal, Card, Field, inputClass } from './ui.jsx';
 import { useDialog } from '../context/DialogContext.jsx';
 
@@ -23,22 +23,32 @@ export default function CrudPage({ title, subtitle, api, columns, fields, hasPer
   const [form, setForm] = useState({});
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const requestSeqRef = useRef(0);
+  const hasLoadedOnceRef = useRef(false);
 
   const canWrite = !permission || (hasPermission && hasPermission(permission));
 
-  const load = async () => {
-    setLoading(true);
+  const load = useCallback(async (query = search) => {
+    const seq = ++requestSeqRef.current;
+    if (!hasLoadedOnceRef.current) setLoading(true);
     try {
-      const res = await api.list({ search, per_page: 100 });
+      const res = await api.list({ search: query || undefined, per_page: 100 });
+      if (seq !== requestSeqRef.current) return;
       setRows(res.data.data || res.data);
+      hasLoadedOnceRef.current = true;
     } catch (e) {
+      if (seq !== requestSeqRef.current) return;
       setError(e.response?.data?.message || 'Failed to load data');
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) setLoading(false);
     }
-  };
+  }, [api, search]);
 
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, [search]);
+  useEffect(() => {
+    const delay = hasLoadedOnceRef.current && search ? 220 : 0;
+    const timer = setTimeout(() => { load(search); }, delay);
+    return () => clearTimeout(timer);
+  }, [load, search]);
 
   const openCreate = () => {
     setEditing(null);

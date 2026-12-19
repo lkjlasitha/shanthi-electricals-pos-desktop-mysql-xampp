@@ -231,7 +231,7 @@ export default function Settings() {
             <Card className="p-5">
               <h2 className="font-display font-semibold text-lg">Desktop application</h2>
               <p className="text-sm text-graphite-600 mt-1 mb-4">
-                Version {desktopInfo.version}. Database: {desktopInfo.database?.username}@{desktopInfo.database?.host}:{desktopInfo.database?.port}/{desktopInfo.database?.database}
+                Version {desktopInfo.version}. Database: MongoDB ({desktopInfo.database?.host || 'configured server'}/{desktopInfo.database?.database || 'electro_pos'})
               </p>
               <Field label="Thermal receipt printer" hint="Choose the exact Windows printer name. Normal A4 printing always shows the print dialog.">
                 <select className={inputClass} value={receiptPrinter} onChange={(event) => setReceiptPrinter(event.target.value)}>

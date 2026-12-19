@@ -90,3 +90,68 @@ test('grouped reports translate required associations into MongoDB lookup pipeli
     assert.ok(pipeline.some((stage) => stage.$group?.total));
   } finally { SaleItem.aggregate = originalAggregate; }
 });
+
+test('batches belongsTo and hasMany includes across multiple rows instead of N+1 queries', async () => {
+  const { Product, ProductCategory, ManageStock } = require('../src/models/associations');
+  const originalProductFind = Product.find;
+  const originalCategoryFindAll = ProductCategory.findAll;
+  const originalStockFindAll = ManageStock.findAll;
+  let categoryCalls = 0;
+  let stockCalls = 0;
+
+  Product.find = () => ({
+    select() { return this; },
+    sort() { return this; },
+    skip() { return this; },
+    limit() { return this; },
+    session() { return this; },
+    async exec() {
+      return [
+        new Product({ id: 1, name: 'Cable 1.5mm', code: 'C1', product_category_id: 10 }),
+        new Product({ id: 2, name: 'Cable 2.5mm', code: 'C2', product_category_id: 20 }),
+        new Product({ id: 3, name: 'Switch 1G', code: 'S1', product_category_id: 20 }),
+      ];
+    },
+  });
+  ProductCategory.findAll = async () => {
+    categoryCalls += 1;
+    return [
+      new ProductCategory({ id: 10, name: 'Cables' }),
+      new ProductCategory({ id: 20, name: 'Switches' }),
+    ];
+  };
+  ManageStock.findAll = async () => {
+    stockCalls += 1;
+    return [
+      new ManageStock({ id: 101, product_id: 1, warehouse_id: 1, quantity: 12 }),
+      new ManageStock({ id: 102, product_id: 3, warehouse_id: 1, quantity: 5 }),
+    ];
+  };
+
+  try {
+    const rows = await Product.findAll({ include: [ProductCategory, ManageStock] });
+    assert.equal(categoryCalls, 1);
+    assert.equal(stockCalls, 1);
+    assert.equal(rows[0].ProductCategory.name, 'Cables');
+    assert.equal(rows[1].ProductCategory.name, 'Switches');
+    assert.equal(rows[2].ProductCategory.name, 'Switches');
+    assert.equal(rows[0].ManageStocks.length, 1);
+    assert.equal(rows[1].ManageStocks.length, 0);
+    assert.equal(rows[2].ManageStocks.length, 1);
+  } finally {
+    Product.find = originalProductFind;
+    ProductCategory.findAll = originalCategoryFindAll;
+    ManageStock.findAll = originalStockFindAll;
+  }
+});
+
+test('omits empty or null values on nullable unique fields so MongoDB sparse unique indexes do not collide', async () => {
+  const { ProductCategory, Warehouse } = require('../src/models/associations');
+  const cat = new ProductCategory({ name: 'Relays', code: '' });
+  await cat.validate();
+  assert.equal(cat.code, undefined);
+
+  const wh = new Warehouse({ name: 'Secondary Store', email: null });
+  await wh.validate();
+  assert.equal(wh.email, undefined);
+});

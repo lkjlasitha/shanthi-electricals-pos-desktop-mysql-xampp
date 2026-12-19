@@ -167,16 +167,23 @@ async function ensureCatalogDefaults() {
 }
 
 async function ensureSettings() {
+  const existingRows = await Setting.findAll({ attributes: ['id', 'key', 'value'] });
+  const existingByKey = new Map(existingRows.map((row) => [row.key, row]));
+  const tasks = [];
+
   for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
-    const [setting] = await Setting.findOrCreate({ where: { key }, defaults: { value } });
-    if (
+    const existing = existingByKey.get(key);
+    if (!existing) {
+      tasks.push(Setting.findOrCreate({ where: { key }, defaults: { value } }));
+    } else if (
       key === 'business_name' &&
-      ['Electro Hardware Store', 'Electro POS', ''].includes(String(setting.value || ''))
+      ['Electro Hardware Store', 'Electro POS', ''].includes(String(existing.value || ''))
     ) {
-      setting.value = 'Shanthi Electricals';
-      await setting.save();
+      existing.value = 'Shanthi Electricals';
+      tasks.push(existing.save());
     }
   }
+  if (tasks.length) await Promise.all(tasks);
 }
 
 async function ensureAdministrator({ admin, adminRole, warehouse, requireAdmin = false } = {}) {

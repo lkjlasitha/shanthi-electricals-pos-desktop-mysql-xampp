@@ -26,8 +26,8 @@ const list = asyncHandler(async (req, res) => {
   const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1;
   const perPage = Number.isInteger(rawPerPage) && rawPerPage > 0 ? Math.min(rawPerPage, 200) : 20;
   const where = {};
-  if (req.query.warehouse_id) where.warehouse_id = req.query.warehouse_id;
-  if (req.query.customer_id) where.customer_id = req.query.customer_id;
+  if (req.query.warehouse_id) where.warehouse_id = Number(req.query.warehouse_id);
+  if (req.query.customer_id) where.customer_id = Number(req.query.customer_id);
   if (req.query.reference_code) where.reference_code = { [Op.like]: `%${req.query.reference_code}%` };
   if (req.query.payment_status) where.payment_status = req.query.payment_status;
   if (req.query.from_date && req.query.to_date) where.date = { [Op.between]: [req.query.from_date, req.query.to_date] };

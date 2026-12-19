@@ -8,7 +8,6 @@ const { bootstrapShopData } = require('../services/bootstrapService');
 async function run() {
   await ensureDatabaseExists();
   await sequelize.authenticate();
-  await sequelize.sync({ alter: false });
   await migrateSchema({ verbose: true });
 
   const result = await bootstrapShopData({

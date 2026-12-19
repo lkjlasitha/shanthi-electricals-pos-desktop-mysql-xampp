@@ -308,8 +308,8 @@ const list = asyncHandler(async (req, res) => {
       { code: { [Op.like]: `%${req.query.search}%` } },
     ];
   }
-  if (req.query.category_id) where.product_category_id = req.query.category_id;
-  if (req.query.brand_id) where.brand_id = req.query.brand_id;
+  if (req.query.category_id) where.product_category_id = Number(req.query.category_id);
+  if (req.query.brand_id) where.brand_id = Number(req.query.brand_id);
 
   const { rows, count } = await Product.findAndCountAll({
     where,

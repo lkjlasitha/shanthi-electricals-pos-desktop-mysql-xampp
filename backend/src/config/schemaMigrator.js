@@ -26,16 +26,27 @@ async function repairMissingNumericIds(model) {
   return repaired;
 }
 
-async function migrateSchema({ verbose = false } = {}) {
-  for (const model of getRegisteredModels()) {
-    const repaired = await repairMissingNumericIds(model);
-    await model.createIndexes();
-    const latest = await model.collection.findOne({}, { sort: { id: -1 }, projection: { id: 1 } });
+async function migrateSingleModel(model, { verbose = false } = {}) {
+  await model.createIndexes();
+  const repaired = await repairMissingNumericIds(model);
+  if (repaired > 0) {
+    const latest = await model.collection.findOne(
+      { id: { $type: 'number' } },
+      { sort: { id: -1 }, projection: { id: 1 } }
+    );
     await database.resetCounter(model.tableName, latest?.id || 0);
-    if (verbose) {
-      const repairMessage = repaired ? `; repaired ${repaired} missing numeric id(s)` : '';
-      console.log(`[mongodb] ${model.tableName}: indexes and numeric id counter ready${repairMessage}`);
-    }
+  }
+  if (verbose) {
+    const repairMessage = repaired ? `; repaired ${repaired} missing numeric id(s)` : '';
+    console.log(`[mongodb] ${model.tableName}: indexes and numeric id counter ready${repairMessage}`);
+  }
+}
+
+async function migrateSchema({ verbose = false, concurrency = 3 } = {}) {
+  const models = getRegisteredModels();
+  for (let offset = 0; offset < models.length; offset += concurrency) {
+    const chunk = models.slice(offset, offset + concurrency);
+    await Promise.all(chunk.map((model) => migrateSingleModel(model, { verbose })));
   }
 }
 

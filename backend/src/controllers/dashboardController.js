@@ -49,27 +49,24 @@ const summary = asyncHandler(async (req, res) => {
   const warehouseId = req.query.warehouse_id ? Number(req.query.warehouse_id) : null;
   const warehouseWhere = warehouseId ? { warehouse_id: warehouseId } : {};
   const purchaseWarehouseWhere = { ...warehouseWhere, status: { [Op.ne]: 'cancelled' } };
-  const warehouseSales = warehouseId ? await Sale.findAll({ where: warehouseWhere, attributes: ['id'] }) : [];
-  const warehouseSaleIds = warehouseSales.map((sale) => sale.id);
-  const registers = warehouseId ? await POSRegister.findAll({ where: { warehouse_id: warehouseId } }) : [];
-  const registerIds = registers.map((register) => register.id);
 
   const [
     todaySales, todayPurchases, todaySaleReturns, todayPurchaseReturns,
-    todayExpenses, todayReceived, monthSales, monthPurchases, monthExpenses,
+    todayExpenses, todaySalePaymentsRaw, todayAccountPaymentsRaw, todaySupplierPaymentsRaw,
+    monthSales, monthPurchases, monthExpenses,
     monthSaleReturns, monthPurchaseReturns, customerCount, supplierCount, productCount,
     weeklySalesRows, weeklyPurchaseRows, recentSales, productsWithStock,
+    periodSales, periodPurchases, periodExpenses,
+    receivables, payablePurchases, registers,
   ] = await Promise.all([
     Sale.sum('grand_total', { where: { ...warehouseWhere, date: today } }),
     Purchase.sum('grand_total', { where: { ...purchaseWarehouseWhere, date: today } }),
     SaleReturn.sum('grand_total', { where: { ...warehouseWhere, date: today } }),
     PurchaseReturn.sum('grand_total', { where: { ...warehouseWhere, date: today } }),
     Expense.sum('amount', { where: { ...warehouseWhere, date: today } }),
-    Promise.all([
-      SalesPayment.findAll({ where: { paid_on: today, ...(warehouseId ? { sale_id: { [Op.in]: warehouseSaleIds } } : {}) } }),
-      CustomerPayment.findAll({ where: { paid_on: today, ...(warehouseId ? { pos_register_id: { [Op.in]: registerIds } } : {}) } }),
-    ]).then(([salePayments, accountPayments]) => salePayments.reduce((sum, row) => sum + asNumber(row.amount), 0)
-      + accountPayments.reduce((sum, row) => sum + asNumber(row.opening_balance_amount ?? row.amount), 0)),
+    SalesPayment.findAll({ where: { paid_on: today }, attributes: ['sale_id', 'amount'] }),
+    CustomerPayment.findAll({ where: { paid_on: today }, attributes: ['pos_register_id', 'amount', 'opening_balance_amount'] }),
+    PurchasePayment.findAll({ where: { paid_on: today }, attributes: ['purchase_id', 'amount'] }),
     Sale.sum('grand_total', { where: { ...warehouseWhere, date: { [Op.between]: [startOfMonth, today] } } }),
     Purchase.sum('grand_total', { where: { ...purchaseWarehouseWhere, date: { [Op.between]: [startOfMonth, today] } } }),
     Expense.sum('amount', { where: { ...warehouseWhere, date: { [Op.between]: [startOfMonth, today] } } }),
@@ -80,12 +77,12 @@ const summary = asyncHandler(async (req, res) => {
     Product.count({ where: { is_active: true } }),
     Sale.findAll({
       attributes: ['date', [fn('SUM', col('grand_total')), 'total']],
-      where: { ...purchaseWarehouseWhere, date: { [Op.between]: [weekStart, today] } },
+      where: { ...warehouseWhere, date: { [Op.between]: [weekStart, today] } },
       group: ['date'], raw: true,
     }),
     Purchase.findAll({
       attributes: ['date', [fn('SUM', col('grand_total')), 'total']],
-      where: { ...warehouseWhere, date: { [Op.between]: [weekStart, today] } },
+      where: { ...purchaseWarehouseWhere, date: { [Op.between]: [weekStart, today] } },
       group: ['date'], raw: true,
     }),
     Sale.findAll({
@@ -106,20 +103,70 @@ const summary = asyncHandler(async (req, res) => {
         ...(warehouseId ? { where: { warehouse_id: warehouseId } } : {}),
       }],
     }),
+    Sale.findAll({
+      where: { ...warehouseWhere, date: { [Op.between]: [sixMonthStart, today] } },
+      attributes: ['id', 'date', 'customer_id', 'grand_total'],
+    }),
+    Purchase.findAll({
+      where: { ...purchaseWarehouseWhere, date: { [Op.between]: [sixMonthStart, today] } },
+      attributes: ['id', 'date', 'grand_total'],
+    }),
+    Expense.findAll({
+      where: { ...warehouseWhere, date: { [Op.between]: [sixMonthStart, today] } },
+      attributes: ['id', 'date', 'amount'],
+    }),
+    getReceivablesTotals().catch(() => ({
+      outstanding_receivables: 0, outstanding_from_sales: 0, outstanding_from_opening_balance: 0,
+      overdue_receivables: 0, current_receivables: 0, customers_with_open_sales: 0,
+    })),
+    Purchase.findAll({
+      where: purchaseWarehouseWhere,
+      attributes: ['id', 'grand_total', 'returned_amount', 'paid_amount', 'due_date'],
+    }),
+    warehouseId ? POSRegister.findAll({ where: { warehouse_id: warehouseId }, attributes: ['id'] }) : Promise.resolve([]),
   ]);
 
-  const [periodSales, periodPurchases, periodExpenses] = await Promise.all([
-    Sale.findAll({ where: { ...warehouseWhere, date: { [Op.between]: [sixMonthStart, today] } } }),
-    Purchase.findAll({ where: { ...purchaseWarehouseWhere, date: { [Op.between]: [sixMonthStart, today] } } }),
-    Expense.findAll({ where: { ...warehouseWhere, date: { [Op.between]: [sixMonthStart, today] } } }),
-  ]);
   const monthSalesRows = periodSales.filter((sale) => sale.date >= startOfMonth);
   const monthSaleIds = monthSalesRows.map((sale) => sale.id);
-  const [monthItems, productRows, customerRows] = await Promise.all([
-    monthSaleIds.length ? SaleItem.findAll({ where: { sale_id: { [Op.in]: monthSaleIds }, product_id: { [Op.ne]: null } } }) : [],
-    Product.findAll(), Customer.findAll(),
+  const monthCustomerIds = [...new Set(monthSalesRows.map((sale) => Number(sale.customer_id)).filter(Boolean))];
+  const todayPaymentSaleIds = warehouseId
+    ? [...new Set(todaySalePaymentsRaw.map((row) => Number(row.sale_id)).filter(Boolean))]
+    : [];
+
+  const [monthItems, customerRows, matchingPaymentSales] = await Promise.all([
+    monthSaleIds.length
+      ? SaleItem.findAll({
+        where: { sale_id: { [Op.in]: monthSaleIds }, product_id: { [Op.ne]: null } },
+        attributes: ['product_id', 'quantity', 'sub_total'],
+      })
+      : [],
+    monthCustomerIds.length
+      ? Customer.findAll({ where: { id: { [Op.in]: monthCustomerIds } }, attributes: ['id', 'name'] })
+      : [],
+    warehouseId && todayPaymentSaleIds.length
+      ? Sale.findAll({ where: { id: { [Op.in]: todayPaymentSaleIds }, warehouse_id: warehouseId }, attributes: ['id'] })
+      : [],
   ]);
-  const productMap = new Map(productRows.map((row) => [Number(row.id), row]));
+
+  const registerIdSet = new Set(registers.map((register) => Number(register.id)));
+  const allowedTodaySaleIds = warehouseId ? new Set(matchingPaymentSales.map((sale) => Number(sale.id))) : null;
+  const todayReceived = todaySalePaymentsRaw
+    .filter((row) => !allowedTodaySaleIds || allowedTodaySaleIds.has(Number(row.sale_id)))
+    .reduce((sum, row) => sum + asNumber(row.amount), 0)
+    + todayAccountPaymentsRaw
+      .filter((row) => !warehouseId || registerIdSet.has(Number(row.pos_register_id)))
+      .reduce((sum, row) => sum + asNumber(row.opening_balance_amount ?? row.amount), 0);
+
+  const productMap = new Map(productsWithStock.map((row) => [Number(row.id), row]));
+  const missingProductIds = [...new Set(monthItems.map((item) => Number(item.product_id)).filter((id) => id && !productMap.has(id)))];
+  if (missingProductIds.length) {
+    const inactiveProducts = await Product.findAll({
+      where: { id: { [Op.in]: missingProductIds } },
+      attributes: ['id', 'name', 'code'],
+    });
+    for (const row of inactiveProducts) productMap.set(Number(row.id), row);
+  }
+
   const topMap = new Map();
   for (const item of monthItems) {
     const product = productMap.get(Number(item.product_id));
@@ -171,19 +218,18 @@ const summary = asyncHandler(async (req, res) => {
 
   const netMonthSales = asNumber(monthSales) - asNumber(monthSaleReturns);
   const netMonthPurchases = asNumber(monthPurchases) - asNumber(monthPurchaseReturns);
-  const receivables = await getReceivablesTotals().catch(() => ({
-    outstanding_receivables: 0, outstanding_from_sales: 0, outstanding_from_opening_balance: 0,
-    overdue_receivables: 0, current_receivables: 0, customers_with_open_sales: 0,
-  }));
-  const payablePurchases = await Purchase.findAll({ where: purchaseWarehouseWhere });
-  const openBills = payablePurchases.map((purchase) => ({ purchase, due: Math.max(0, asNumber(purchase.grand_total) - asNumber(purchase.returned_amount) - asNumber(purchase.paid_amount)) })).filter((row) => row.due > 0.005);
-  const payableIds = payablePurchases.map((purchase) => purchase.id);
-  const supplierPayments = payableIds.length ? await PurchasePayment.findAll({ where: { paid_on: today, purchase_id: { [Op.in]: payableIds } } }) : [];
+  const openBills = payablePurchases
+    .map((purchase) => ({ purchase, due: Math.max(0, asNumber(purchase.grand_total) - asNumber(purchase.returned_amount) - asNumber(purchase.paid_amount)) }))
+    .filter((row) => row.due > 0.005);
+  const payableIdSet = new Set(payablePurchases.map((purchase) => Number(purchase.id)));
+  const supplierPaymentsToday = todaySupplierPaymentsRaw
+    .filter((row) => payableIdSet.has(Number(row.purchase_id)))
+    .reduce((sum, row) => sum + asNumber(row.amount), 0);
   const payables = {
     outstanding_payables: openBills.reduce((sum, row) => sum + row.due, 0),
     overdue_payables: openBills.filter(({ purchase }) => purchase.due_date && purchase.due_date < today).reduce((sum, row) => sum + row.due, 0),
     open_supplier_bills: openBills.length,
-    supplier_payments_today: supplierPayments.reduce((sum, row) => sum + asNumber(row.amount), 0),
+    supplier_payments_today: supplierPaymentsToday,
   };
 
   res.json({

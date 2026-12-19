@@ -12,7 +12,6 @@ async function run() {
     await ensureDatabaseExists();
     await sequelize.authenticate();
     // Create collections/indexes and synchronize numeric id counters.
-    await sequelize.sync({ alter: false });
     await migrateSchema({ verbose: true });
     console.log(`MongoDB initialization successful: ${config.database}`);
   } catch (error) {

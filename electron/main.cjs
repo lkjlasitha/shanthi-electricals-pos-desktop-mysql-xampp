@@ -305,8 +305,8 @@ function registerIpcHandlers() {
     const targetWindow = BrowserWindow.fromWebContents(event.sender);
     if (!targetWindow || targetWindow.isDestroyed()) return;
     if (targetWindow.isMinimized()) targetWindow.restore();
-    targetWindow.focus();
-    event.sender.focus();
+    if (!targetWindow.isFocused()) targetWindow.focus();
+    if (!event.sender.isFocused()) event.sender.focus();
   });
 
   ipcMain.handle('desktop:get-info', async () => ({
