@@ -112,15 +112,21 @@ try {
   dnsConfigurationError.code = 'POS_MONGO_CONFIG';
 }
 
-function selectEnvironmentSource(key, initialKeys, backendParsed, projectParsed) {
+function selectEnvironmentSource(key, initialKeys, backendParsed, projectParsed, currentEnv = {}) {
   if (initialKeys.has(key)) return 'process environment';
-  if (Object.prototype.hasOwnProperty.call(backendParsed, key)) return 'backend/.env';
-  if (Object.prototype.hasOwnProperty.call(projectParsed, key)) return 'project-root .env';
+  const hasCurrentValue = Object.prototype.hasOwnProperty.call(currentEnv, key) && String(currentEnv[key] || '').trim() !== '';
+  if (Object.prototype.hasOwnProperty.call(backendParsed, key)) {
+    return hasCurrentValue && currentEnv[key] !== backendParsed[key] ? 'process environment' : 'backend/.env';
+  }
+  if (Object.prototype.hasOwnProperty.call(projectParsed, key)) {
+    return hasCurrentValue && currentEnv[key] !== projectParsed[key] ? 'process environment' : 'project-root .env';
+  }
+  if (hasCurrentValue) return 'process environment';
   return 'built-in local default';
 }
 
 function sourceFor(key) {
-  return selectEnvironmentSource(key, initialEnvironment, backendFile.parsed, projectFile.parsed);
+  return selectEnvironmentSource(key, initialEnvironment, backendFile.parsed, projectFile.parsed, process.env);
 }
 
 function environmentWarnings() {

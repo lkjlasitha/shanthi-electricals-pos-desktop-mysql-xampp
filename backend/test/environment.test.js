@@ -15,6 +15,15 @@ test('uses deterministic MongoDB environment precedence', () => {
   assert.equal(selectEnvironmentSource('MONGODB_URI', new Set(), { MONGODB_URI: 'backend' }, { MONGODB_URI: 'root' }), 'backend/.env');
   assert.equal(selectEnvironmentSource('MONGODB_URI', new Set(), {}, { MONGODB_URI: 'root' }), 'project-root .env');
   assert.equal(selectEnvironmentSource('MONGODB_URI', new Set(), {}, {}), 'built-in local default');
+  // Packaged desktop first-run setup sets process.env.MONGODB_URI after environment.js has loaded.
+  assert.equal(
+    selectEnvironmentSource('MONGODB_URI', new Set(), {}, {}, { MONGODB_URI: 'mongodb+srv://user:pass@cluster.test/electro_pos' }),
+    'process environment'
+  );
+  assert.equal(
+    selectEnvironmentSource('MONGODB_URI', new Set(), { MONGODB_URI: 'mongodb://127.0.0.1:27017/electro_pos' }, {}, { MONGODB_URI: 'mongodb+srv://user:pass@cluster.test/electro_pos' }),
+    'process environment'
+  );
 });
 
 test('detects an unquoted hash that dotenv would treat as a comment', () => {

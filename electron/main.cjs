@@ -431,6 +431,9 @@ app.whenReady().then(async () => {
     }
     await startPOS(config);
   } catch (error) {
+    if (error?.code === 'ERR_ABORTED' || (error?.code === 'ERR_FAILED' && !setupWindow && !mainWindow)) {
+      return;
+    }
     await showStartupFailure(error);
   }
 });

@@ -14,7 +14,8 @@ const {
 function getDatabaseConfig() {
   if (dnsConfigurationError) throw dnsConfigurationError;
   const source = sourceFor('MONGODB_URI');
-  const uri = source === 'built-in local default' ? DEFAULT_MONGODB_URI : process.env.MONGODB_URI;
+  const runtimeUri = String(process.env.MONGODB_URI || '').trim();
+  const uri = runtimeUri || (source === 'built-in local default' ? DEFAULT_MONGODB_URI : process.env.MONGODB_URI);
   const parsed = parseMongoUri(uri);
   return {
     uri: parsed.uri,
