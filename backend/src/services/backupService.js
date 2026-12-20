@@ -8,7 +8,12 @@ const BACKUP_FORMAT_VERSION = '2';
 const LEGACY_FORMAT_VERSION = '1';
 const REBUILDABLE_TABLES = new Set(['purchase_payments']);
 const METADATA_SHEET = '_shanthi_backup';
-const BACKUP_DIR = process.env.POS_DATA_DIR ? path.join(process.env.POS_DATA_DIR, 'backups') : path.resolve(__dirname, '../../backups');
+function getBackupDir() {
+  return process.env.POS_DATA_DIR
+    ? path.join(process.env.POS_DATA_DIR, 'backups')
+    : path.resolve(__dirname, '../../backups');
+}
+const BACKUP_DIR = getBackupDir();
 
 function modelMappings() {
   return database.modelManager.models.map((model) => ({ table: model.tableName, model })).sort((a, b) => a.table.localeCompare(b.table));
@@ -113,8 +118,9 @@ async function parseBackupBuffer(buffer) {
 }
 
 async function saveSafetyBackup() {
-  await fs.mkdir(BACKUP_DIR, { recursive: true }); const { buffer } = await backupBuffer();
-  const filename = `pre-restore-${new Date().toISOString().replace(/[:.]/g, '-')}.xlsx`; const filepath = path.join(BACKUP_DIR, filename);
+  const backupDir = getBackupDir();
+  await fs.mkdir(backupDir, { recursive: true }); const { buffer } = await backupBuffer();
+  const filename = `pre-restore-${new Date().toISOString().replace(/[:.]/g, '-')}.xlsx`; const filepath = path.join(backupDir, filename);
   await fs.writeFile(filepath, buffer); return { filename, filepath };
 }
 

@@ -38,6 +38,18 @@ let shutdownStarted = false;
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) app.quit();
 
+function resolveAppIcon() {
+  const resourcesDir = path.join(app.getAppPath(), 'resources');
+  const candidates = process.platform === 'win32'
+    ? ['icon.ico', 'icon.png']
+    : ['icon.png', 'icon.ico'];
+  for (const filename of candidates) {
+    const candidate = path.join(resourcesDir, filename);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
 function appPaths() {
   const userData = app.getPath('userData');
   return {
@@ -46,7 +58,7 @@ function appPaths() {
     backupDirectory: path.join(userData, 'app-data', 'backups'),
     logDirectory: path.join(userData, 'logs'),
     frontendDirectory: path.join(app.getAppPath(), 'frontend', 'dist'),
-    icon: path.join(app.getAppPath(), 'resources', 'icon.png'),
+    icon: resolveAppIcon(),
   };
 }
 

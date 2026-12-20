@@ -10,6 +10,9 @@ const PORT = Number(process.env.PORT || 4000);
 
 async function start() {
   try {
+    if (!process.env.JWT_SECRET || String(process.env.JWT_SECRET).trim().length < 16) {
+      throw new Error('JWT_SECRET is missing or too short. Copy backend/.env.example to backend/.env and set a random JWT_SECRET (at least 32 characters).');
+    }
     await ensureDatabaseExists();
     await sequelize.authenticate();
     console.log('Database connected');

@@ -13,7 +13,7 @@ function getConfigPath() {
 
 function encrypt(value) {
   if (!safeStorage.isEncryptionAvailable()) {
-    throw new Error('Windows credential encryption is not available for this user account.');
+    throw new Error('OS credential encryption is not available for this user account.');
   }
   return safeStorage.encryptString(String(value || '')).toString('base64');
 }
@@ -21,7 +21,7 @@ function encrypt(value) {
 function decrypt(value) {
   if (!value) return '';
   if (!safeStorage.isEncryptionAvailable()) {
-    throw new Error('Windows credential encryption is not available for this user account.');
+    throw new Error('OS credential encryption is not available for this user account.');
   }
   return safeStorage.decryptString(Buffer.from(value, 'base64'));
 }
@@ -42,8 +42,13 @@ function saveDatabaseConfig(config) {
   const target = getConfigPath();
   const temporary = `${target}.tmp`;
   fs.writeFileSync(temporary, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
-  if (fs.existsSync(target)) fs.unlinkSync(target);
-  fs.renameSync(temporary, target);
+  try {
+    fs.renameSync(temporary, target);
+  } catch {
+    // Fallback for Windows antivirus/file-indexer locks on .tmp rename.
+    fs.copyFileSync(temporary, target);
+    try { fs.unlinkSync(temporary); } catch { /* best-effort cleanup */ }
+  }
   return target;
 }
 
