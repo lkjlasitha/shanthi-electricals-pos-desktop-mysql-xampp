@@ -1,13 +1,21 @@
-const { todayISO } = require('../utils/date');
+const { todayISO, cleanISODate } = require('../utils/date');
 const { Op, fn, col } = require('../config/db');
 const {
   Sale, SaleItem, Purchase, Product, ManageStock, Warehouse, ProductCategory,
 } = require('../models/associations');
+const { computePurchaseBalance } = require('../utils/purchasePipeline');
 const HttpError = require('../utils/httpError');
 
+function optionalWarehouseId(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const id = Number(value);
+  if (!Number.isInteger(id) || id <= 0) throw new HttpError(422, 'Warehouse filter must be a valid warehouse ID.');
+  return id;
+}
+
 function dateRange(query = {}) {
-  const from = query.from_date || '1970-01-01';
-  const to = query.to_date || todayISO();
+  const from = cleanISODate(query.from_date, 'From date') || '1970-01-01';
+  const to = cleanISODate(query.to_date, 'To date') || todayISO();
   if (from > to) throw new HttpError(422, 'From date must not be after to date.');
   return { from, to, condition: { [Op.between]: [from, to] } };
 }
@@ -15,12 +23,14 @@ function dateRange(query = {}) {
 async function salesReportData(query = {}) {
   const range = dateRange(query);
   const where = { date: range.condition };
-  if (query.warehouse_id) where.warehouse_id = Number(query.warehouse_id);
+  const warehouseId = optionalWarehouseId(query.warehouse_id);
+  if (warehouseId) where.warehouse_id = warehouseId;
   const rows = await Sale.findAll({
     where,
     attributes: [
       'date',
       [fn('SUM', col('Sale.grand_total')), 'total_sales'],
+      [fn('SUM', col('Sale.returned_amount')), 'total_returns'],
       [fn('SUM', col('Sale.paid_amount')), 'total_paid'],
       [fn('COUNT', col('Sale.id')), 'invoice_count'],
     ],
@@ -28,13 +38,19 @@ async function salesReportData(query = {}) {
     order: [['date', 'ASC']],
     raw: true,
   });
-  const data = rows.map((row) => ({
-    date: row.date,
-    invoice_count: Number(row.invoice_count || 0),
-    total_sales: Number(row.total_sales || 0),
-    total_paid: Number(row.total_paid || 0),
-    balance: Number(row.total_sales || 0) - Number(row.total_paid || 0),
-  }));
+  const data = rows.map((row) => {
+    const totalSales = Number(row.total_sales || 0);
+    const totalReturns = Number(row.total_returns || 0);
+    const totalPaid = Number(row.total_paid || 0);
+    return {
+      date: row.date,
+      invoice_count: Number(row.invoice_count || 0),
+      total_sales: totalSales,
+      total_returns: totalReturns,
+      total_paid: totalPaid,
+      balance: Math.max(0, totalSales - totalReturns - totalPaid),
+    };
+  });
   return {
     key: 'sales', title: 'Sales Report', range,
     columns: [
@@ -48,6 +64,7 @@ async function salesReportData(query = {}) {
     totals: {
       invoice_count: data.reduce((sum, row) => sum + row.invoice_count, 0),
       total_sales: data.reduce((sum, row) => sum + row.total_sales, 0),
+      total_returns: data.reduce((sum, row) => sum + row.total_returns, 0),
       total_paid: data.reduce((sum, row) => sum + row.total_paid, 0),
       balance: data.reduce((sum, row) => sum + row.balance, 0),
     },
@@ -57,29 +74,36 @@ async function salesReportData(query = {}) {
 async function purchasesReportData(query = {}) {
   const range = dateRange(query);
   const where = { date: range.condition, status: { [Op.ne]: 'cancelled' } };
-  if (query.warehouse_id) where.warehouse_id = Number(query.warehouse_id);
-  const rows = await Purchase.findAll({
+  const warehouseId = optionalWarehouseId(query.warehouse_id);
+  if (warehouseId) where.warehouse_id = warehouseId;
+  const purchases = await Purchase.findAll({
     where,
-    attributes: [
-      'date',
-      [fn('SUM', col('Purchase.grand_total')), 'total_purchases'],
-      [fn('SUM', col('Purchase.returned_amount')), 'total_returns'],
-      [fn('SUM', col('Purchase.paid_amount')), 'total_paid'],
-      [fn('COUNT', col('Purchase.id')), 'purchase_count'],
-    ],
-    group: ['Purchase.date'],
+    attributes: ['date', 'grand_total', 'returned_amount', 'paid_amount'],
     order: [['date', 'ASC']],
-    raw: true,
   });
-  const data = rows.map((row) => ({
-    date: row.date,
-    purchase_count: Number(row.purchase_count || 0),
-    total_purchases: Number(row.total_purchases || 0),
-    total_returns: Number(row.total_returns || 0),
-    net_purchases: Math.max(0, Number(row.total_purchases || 0) - Number(row.total_returns || 0)),
-    total_paid: Number(row.total_paid || 0),
-    outstanding: Math.max(0, Number(row.total_purchases || 0) - Number(row.total_returns || 0) - Number(row.total_paid || 0)),
-  }));
+  const byDate = new Map();
+  for (const purchase of purchases) {
+    const balance = computePurchaseBalance(purchase);
+    if (!byDate.has(purchase.date)) {
+      byDate.set(purchase.date, {
+        date: purchase.date,
+        purchase_count: 0,
+        total_purchases: 0,
+        total_returns: 0,
+        net_purchases: 0,
+        total_paid: 0,
+        outstanding: 0,
+      });
+    }
+    const bucket = byDate.get(purchase.date);
+    bucket.purchase_count += 1;
+    bucket.total_purchases += balance.grand_total;
+    bucket.total_returns += balance.returned_amount;
+    bucket.net_purchases += balance.net_total;
+    bucket.total_paid += balance.paid_amount;
+    bucket.outstanding += balance.outstanding;
+  }
+  const data = [...byDate.values()].sort((a, b) => String(a.date).localeCompare(String(b.date)));
   return {
     key: 'purchases', title: 'Purchases Report', range,
     columns: [
@@ -106,7 +130,8 @@ async function purchasesReportData(query = {}) {
 async function productSalesReportData(query = {}) {
   const range = dateRange(query);
   const saleWhere = { date: range.condition };
-  if (query.warehouse_id) saleWhere.warehouse_id = Number(query.warehouse_id);
+  const warehouseId = optionalWarehouseId(query.warehouse_id);
+  if (warehouseId) saleWhere.warehouse_id = warehouseId;
   const limit = Math.min(Math.max(parseInt(query.limit || '200', 10) || 200, 1), 1000);
   const aggregates = await SaleItem.findAll({
     // Manual one-off bill items are revenue, but are not catalogue products and
@@ -163,28 +188,31 @@ async function productSalesReportData(query = {}) {
 
 async function stockReportData(query = {}) {
   const where = {};
-  if (query.warehouse_id) where.warehouse_id = Number(query.warehouse_id);
+  const warehouseId = optionalWarehouseId(query.warehouse_id);
+  if (warehouseId) where.warehouse_id = warehouseId;
   const stocks = await ManageStock.findAll({
     where,
     include: [
-      { model: Product, attributes: ['id', 'name', 'code', 'product_cost', 'product_price'] },
+      { model: Product, attributes: ['id', 'name', 'code', 'product_cost', 'product_price', 'is_active'] },
       Warehouse,
     ],
     order: [[Warehouse, 'name', 'ASC'], [Product, 'name', 'ASC']],
   });
-  const data = stocks.map((stock) => {
-    const quantity = Number(stock.quantity || 0);
-    const productCost = Number(stock.Product?.product_cost || 0);
-    const productPrice = Number(stock.Product?.product_price || 0);
-    return {
-      warehouse: stock.Warehouse?.name || '',
-      product: stock.Product?.name || '',
-      code: stock.Product?.code || '',
-      quantity,
-      cost_value: productCost * quantity,
-      retail_value: productPrice * quantity,
-    };
-  });
+  const data = stocks
+    .filter((stock) => stock.Product && stock.Product.is_active !== false)
+    .map((stock) => {
+      const quantity = Number(stock.quantity || 0);
+      const productCost = Number(stock.Product?.product_cost || 0);
+      const productPrice = Number(stock.Product?.product_price || 0);
+      return {
+        warehouse: stock.Warehouse?.name || '',
+        product: stock.Product?.name || '',
+        code: stock.Product?.code || '',
+        quantity,
+        cost_value: productCost * quantity,
+        retail_value: productPrice * quantity,
+      };
+    });
   return {
     key: 'stock', title: 'Current Stock Valuation Report', range: null,
     columns: [

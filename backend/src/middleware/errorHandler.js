@@ -6,6 +6,7 @@ function errorHandler(err, req, res, next) { // eslint-disable-line no-unused-va
     || err?.type === 'entity.too.large'
     || err?.name === 'MulterError'
     || err?.name === 'ValidationError'
+    || err?.name === 'CastError'
     || err?.name === 'MongoReferenceConstraintError'
     || err?.code === 11000;
   if (!isClientError) {
@@ -47,6 +48,13 @@ function errorHandler(err, req, res, next) { // eslint-disable-line no-unused-va
     return res.status(409).json({
       message: 'A record with this value already exists.',
       fields: Object.keys(err.keyPattern || {}),
+    });
+  }
+
+  if (err.name === 'CastError') {
+    return res.status(400).json({
+      message: `Invalid value for "${err.path || 'parameter'}".`,
+      fields: err.path ? [err.path] : [],
     });
   }
 

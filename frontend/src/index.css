@@ -13,6 +13,8 @@ body {
 
 @media print {
   @page { margin: 5mm; }
+  html, body, #root, main { height: auto !important; overflow: visible !important; }
+  aside, header { display: none !important; }
   body * { visibility: hidden !important; }
   .barcode-print-area, .barcode-print-area * { visibility: visible !important; }
   .barcode-print-area {

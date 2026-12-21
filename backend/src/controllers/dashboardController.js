@@ -46,7 +46,14 @@ const summary = asyncHandler(async (req, res) => {
   const startOfMonth = `${today.slice(0, 7)}-01`;
   const weekStart = addDays(today, -6);
   const sixMonthStart = `${addMonths(today, -5)}-01`;
-  const warehouseId = req.query.warehouse_id ? Number(req.query.warehouse_id) : null;
+  let warehouseId = null;
+  if (req.query.warehouse_id !== undefined && req.query.warehouse_id !== '') {
+    const parsed = Number(req.query.warehouse_id);
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      return res.status(422).json({ message: 'Warehouse filter must be a valid warehouse ID.' });
+    }
+    warehouseId = parsed;
+  }
   const warehouseWhere = warehouseId ? { warehouse_id: warehouseId } : {};
   const purchaseWarehouseWhere = { ...warehouseWhere, status: { [Op.ne]: 'cancelled' } };
 
@@ -115,10 +122,13 @@ const summary = asyncHandler(async (req, res) => {
       where: { ...warehouseWhere, date: { [Op.between]: [sixMonthStart, today] } },
       attributes: ['id', 'date', 'amount'],
     }),
-    getReceivablesTotals().catch(() => ({
-      outstanding_receivables: 0, outstanding_from_sales: 0, outstanding_from_opening_balance: 0,
-      overdue_receivables: 0, current_receivables: 0, customers_with_open_sales: 0,
-    })),
+    getReceivablesTotals({ warehouseId }).catch((err) => {
+      console.error('Failed to compute dashboard receivables totals:', err);
+      return {
+        outstanding_receivables: 0, outstanding_from_sales: 0, outstanding_from_opening_balance: 0,
+        overdue_receivables: 0, current_receivables: 0, customers_with_open_sales: 0,
+      };
+    }),
     Purchase.findAll({
       where: purchaseWarehouseWhere,
       attributes: ['id', 'grand_total', 'returned_amount', 'paid_amount', 'due_date'],

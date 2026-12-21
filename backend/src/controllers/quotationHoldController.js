@@ -5,7 +5,8 @@ const {
 } = require('../models/associations');
 const { asyncHandler, generateReferenceCode } = require('../utils/helpers');
 const { adjustStock } = require('../utils/stockService');
-const { todayISO } = require('../utils/date');
+const { todayISO, cleanISODate } = require('../utils/date');
+const { positiveInteger } = require('../utils/purchasePipeline');
 const HttpError = require('../utils/httpError');
 const {
   computeSaleLine,
@@ -35,15 +36,15 @@ const listQuotations = asyncHandler(async (req, res) => {
     { where: { status: 'sent', valid_until: { [Op.lt]: todayISO() } } }
   );
   const where = {};
-  if (req.query.customer_id) where.customer_id = Number(req.query.customer_id);
-  if (req.query.warehouse_id) where.warehouse_id = Number(req.query.warehouse_id);
+  if (req.query.customer_id) where.customer_id = positiveInteger(req.query.customer_id, 'Customer');
+  if (req.query.warehouse_id) where.warehouse_id = positiveInteger(req.query.warehouse_id, 'Warehouse');
   if (req.query.status) where.status = req.query.status;
   const quotations = await Quotation.findAll({ where, include: quotationInclude, order: [['id', 'DESC']] });
   res.json({ data: quotations });
 });
 
 const getQuotation = asyncHandler(async (req, res) => {
-  const quotationId = Number(req.params.id);
+  const quotationId = positiveInteger(req.params.id, 'Quotation');
   await Quotation.update(
     { status: 'expired' },
     { where: { id: quotationId, status: 'sent', valid_until: { [Op.lt]: todayISO() } } }
@@ -63,7 +64,7 @@ async function buildQuotationLines(items, transaction) {
     throw new HttpError(400, 'Add at least one item to the quotation.');
   }
 
-  const computedItems = items.map((item, index) => computeSaleLine({ ...item, is_manual: false }, index));
+  const computedItems = items.map((item, index) => computeSaleLine(item, index, { allowManual: false }));
   const productIds = [...new Set(computedItems.map((item) => item.product_id).filter(Boolean))];
 
   const products = productIds.length
@@ -108,19 +109,24 @@ function computeOrderTotals(body, subTotal) {
 
 const createQuotation = asyncHandler(async (req, res) => {
   const body = req.body || {};
-  if (!body.customer_id) throw new HttpError(422, 'Select a customer for this quotation.');
-  if (!body.warehouse_id) throw new HttpError(422, 'Select a warehouse for this quotation.');
+  const customerId = positiveInteger(body.customer_id, 'Customer');
+  const warehouseId = positiveInteger(body.warehouse_id, 'Warehouse');
+  const quotationDate = cleanISODate(body.date || todayISO(), 'Quotation date', { required: true });
+  const validUntil = cleanISODate(body.valid_until, 'Valid until date');
+  if (validUntil && validUntil < quotationDate) {
+    throw new HttpError(422, 'Valid until date cannot be earlier than the quotation date.');
+  }
 
   const result = await sequelize.transaction(async (t) => {
-    await validateQuotationParties(body.customer_id, body.warehouse_id, t);
+    await validateQuotationParties(customerId, warehouseId, t);
     const { computedItems, subTotal } = await buildQuotationLines(body.items, t);
     const { discount, shipping, taxRate, taxAmount, grandTotal } = computeOrderTotals(body, subTotal);
 
     const quotation = await Quotation.create({
-      date: body.date || todayISO(),
-      customer_id: body.customer_id,
-      warehouse_id: body.warehouse_id,
-      valid_until: body.valid_until || null,
+      date: quotationDate,
+      customer_id: customerId,
+      warehouse_id: warehouseId,
+      valid_until: validUntil,
       tax_rate: taxRate,
       tax_amount: taxAmount,
       discount,
@@ -147,22 +153,29 @@ const createQuotation = asyncHandler(async (req, res) => {
 // from the full-page quotation builder without creating a duplicate record.
 const updateQuotation = asyncHandler(async (req, res) => {
   const body = req.body || {};
-  const existing = await Quotation.findByPk(req.params.id);
-  if (!existing) return res.status(404).json({ message: 'Quotation not found' });
-  if (existing.status !== 'sent') throw new HttpError(409, 'Only an open quotation can be edited. Reopen an expired quotation first if you need to revise it.');
-
   const result = await sequelize.transaction(async (t) => {
-    const customerId = body.customer_id || existing.customer_id;
-    const warehouseId = body.warehouse_id || existing.warehouse_id;
+    const existing = await Quotation.findByPk(req.params.id, { transaction: t, lock: t.LOCK.UPDATE });
+    if (!existing) throw new HttpError(404, 'Quotation not found');
+    if (existing.status !== 'sent') {
+      throw new HttpError(409, 'Only an open quotation can be edited. Reopen an expired quotation first if you need to revise it.');
+    }
+    const customerId = body.customer_id !== undefined ? positiveInteger(body.customer_id, 'Customer') : existing.customer_id;
+    const warehouseId = body.warehouse_id !== undefined ? positiveInteger(body.warehouse_id, 'Warehouse') : existing.warehouse_id;
+    const quotationDate = body.date ? cleanISODate(body.date, 'Quotation date', { required: true }) : existing.date;
+    const validUntil = body.valid_until !== undefined ? cleanISODate(body.valid_until, 'Valid until date') : existing.valid_until;
+    if (validUntil && validUntil < quotationDate) {
+      throw new HttpError(422, 'Valid until date cannot be earlier than the quotation date.');
+    }
+
     await validateQuotationParties(customerId, warehouseId, t);
     const { computedItems, subTotal } = await buildQuotationLines(body.items, t);
     const { discount, shipping, taxRate, taxAmount, grandTotal } = computeOrderTotals(body, subTotal);
 
     await existing.update({
-      date: body.date || existing.date,
+      date: quotationDate,
       customer_id: customerId,
       warehouse_id: warehouseId,
-      valid_until: body.valid_until || null,
+      valid_until: validUntil,
       tax_rate: taxRate,
       tax_amount: taxAmount,
       discount,
@@ -317,64 +330,111 @@ const convertQuotationToSale = asyncHandler(async (req, res) => {
   });
 
   const full = await Sale.findByPk(result.id, {
-    include: [Customer, Warehouse, { model: SaleItem, as: 'items', include: [Product] }, { model: SalesPayment, as: 'payments' }],
+    include: [
+      Customer,
+      Warehouse,
+      {
+        model: SaleItem,
+        as: 'items',
+        include: [
+          { model: Product, include: [{ model: Unit, as: 'stockUnit' }, { model: Unit, as: 'saleUnit' }] },
+          { model: Unit, as: 'saleUnitRef' },
+        ],
+      },
+      { model: SalesPayment, as: 'payments' },
+    ],
   });
   res.status(201).json({ data: full });
 });
 
 // Marks a quotation as cancelled/expired without deleting its history.
 const setQuotationStatus = asyncHandler(async (req, res) => {
-  const quotation = await Quotation.findByPk(req.params.id);
-  if (!quotation) return res.status(404).json({ message: 'Quotation not found' });
-  if (quotation.status === 'converted') throw new HttpError(409, 'A converted quotation cannot change status.');
-  if (quotation.status === 'cancelled') throw new HttpError(409, 'A cancelled quotation is final and cannot be reopened.');
   const status = req.body?.status;
   if (!['sent', 'expired', 'cancelled'].includes(status)) {
     throw new HttpError(422, 'Status must be one of: sent, expired, cancelled.');
   }
-  if (status === 'sent' && quotation.status !== 'expired') {
-    throw new HttpError(422, 'Only an expired quotation can be reopened.');
-  }
-  quotation.status = status;
-  await quotation.save();
-  res.json({ data: quotation });
+  const requestedValidUntil = req.body?.valid_until !== undefined
+    ? cleanISODate(req.body.valid_until, 'Valid until date')
+    : undefined;
+
+  const updated = await sequelize.transaction(async (transaction) => {
+    const quotation = await Quotation.findByPk(req.params.id, { transaction, lock: transaction.LOCK.UPDATE });
+    if (!quotation) throw new HttpError(404, 'Quotation not found');
+    if (quotation.status === 'converted') throw new HttpError(409, 'A converted quotation cannot change status.');
+    if (quotation.status === 'cancelled') throw new HttpError(409, 'A cancelled quotation is final and cannot be reopened.');
+    if (status === 'sent' && quotation.status !== 'expired') {
+      throw new HttpError(422, 'Only an expired quotation can be reopened.');
+    }
+
+    quotation.status = status;
+    if (status === 'sent') {
+      const today = todayISO();
+      if (requestedValidUntil !== undefined) {
+        if (requestedValidUntil && requestedValidUntil < today) {
+          throw new HttpError(422, 'New valid-until date cannot be in the past.');
+        }
+        quotation.valid_until = requestedValidUntil;
+      } else if (quotation.valid_until && quotation.valid_until < today) {
+        // Clear past valid_until when reopening so it does not immediately auto-expire again.
+        quotation.valid_until = null;
+      }
+    }
+    await quotation.save({ session: transaction.session });
+    return quotation;
+  });
+
+  res.json({ data: updated });
 });
 
 /* ---------------- Holds (park a cart mid-sale, e.g. customer stepped out) ---------------- */
 
-const holdInclude = [Warehouse, Customer, { model: HoldItem, as: 'items', include: [Product] }];
+const holdInclude = [
+  Warehouse,
+  Customer,
+  {
+    model: HoldItem,
+    as: 'items',
+    include: [
+      { model: Product, include: [{ model: Unit, as: 'stockUnit' }, { model: Unit, as: 'saleUnit' }] },
+    ],
+  },
+];
 
 const listHolds = asyncHandler(async (req, res) => {
   const where = {};
-  if (req.query.warehouse_id) where.warehouse_id = Number(req.query.warehouse_id);
+  if (req.query.warehouse_id) where.warehouse_id = positiveInteger(req.query.warehouse_id, 'Warehouse');
   const holds = await Hold.findAll({ where, include: holdInclude, order: [['id', 'DESC']] });
   res.json({ data: holds });
 });
 
 const createHold = asyncHandler(async (req, res) => {
   const body = req.body || {};
-  if (!body.warehouse_id) throw new HttpError(422, 'Select a warehouse before holding a cart.');
-  if (!body.items || !body.items.length) throw new HttpError(400, 'Nothing to hold.');
+  const warehouseId = positiveInteger(body.warehouse_id, 'Warehouse');
+  const customerId = body.customer_id ? positiveInteger(body.customer_id, 'Customer') : null;
+  if (!Array.isArray(body.items) || !body.items.length) throw new HttpError(400, 'Nothing to hold.');
 
   for (const [index, item] of body.items.entries()) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new HttpError(422, `Held item ${index + 1} must be a valid item.`);
+    }
     const quantity = Number(item.quantity);
     const price = Number(item.price);
-    if (!item.product_id) throw new HttpError(422, `Held item ${index + 1} is missing a product.`);
+    positiveInteger(item.product_id, `Held item ${index + 1} product`);
     if (!Number.isFinite(quantity) || quantity <= 0) throw new HttpError(422, `Held item ${index + 1} needs a quantity greater than zero.`);
     if (!Number.isFinite(price) || price < 0) throw new HttpError(422, `Held item ${index + 1} needs a valid price.`);
   }
 
   const result = await sequelize.transaction(async (t) => {
     const hold = await Hold.create({
-      warehouse_id: body.warehouse_id,
-      customer_id: body.customer_id || null,
+      warehouse_id: warehouseId,
+      customer_id: customerId,
       note: body.note || null,
       reference_code: generateReferenceCode('HLD'),
       created_by: req.user ? req.user.id : null,
     }, { transaction: t });
 
     for (const item of body.items) {
-      await HoldItem.create({ hold_id: hold.id, product_id: item.product_id, quantity: item.quantity, price: item.price }, { transaction: t });
+      await HoldItem.create({ hold_id: hold.id, product_id: Number(item.product_id), quantity: Number(item.quantity), price: Number(item.price) }, { transaction: t });
     }
     return hold;
   });
@@ -386,6 +446,11 @@ const createHold = asyncHandler(async (req, res) => {
 const deleteHold = asyncHandler(async (req, res) => {
   const hold = await Hold.findByPk(req.params.id);
   if (!hold) return res.status(404).json({ message: 'Not found' });
+  const role = req.user?.Role;
+  const isSupervisor = role?.name === 'admin' || role?.name === 'manager';
+  if (!isSupervisor && hold.created_by && Number(hold.created_by) !== Number(req.user?.id)) {
+    throw new HttpError(403, 'You can only remove your own held cart.');
+  }
   await hold.destroy(); // cart resumed on the POS screen and turned into a real sale by the frontend
   res.json({ message: 'Hold resumed/removed' });
 });

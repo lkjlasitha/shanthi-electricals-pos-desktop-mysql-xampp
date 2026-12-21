@@ -97,7 +97,10 @@ export default function Products() {
     return () => clearTimeout(timer);
   }, [loadProducts, search]);
 
+  const modalSeqRef = useRef(0);
+
   const openCreate = async () => {
+    const seq = ++modalSeqRef.current;
     setEditing(null);
     setForm(emptyForm);
     setInitialStock({});
@@ -107,6 +110,7 @@ export default function Products() {
     setModalOpen(true);
     try {
       const response = await ProductsAPI.generateCode();
+      if (seq !== modalSeqRef.current) return;
       setForm((current) => ({ ...current, ...response.data.data }));
     } catch {
       // The backend will still generate a unique barcode when the product is saved.
@@ -114,6 +118,7 @@ export default function Products() {
   };
 
   const openEdit = (product) => {
+    modalSeqRef.current += 1;
     setEditing(product);
     setForm({
       name: product.name, code: product.code, barcode_symbol: product.barcode_symbol || 'CODE128', product_category_id: product.product_category_id, brand_id: product.brand_id || '',
@@ -168,6 +173,7 @@ export default function Products() {
 
   const submit = async (event) => {
     event.preventDefault();
+    if (saving) return;
     setError('');
     const stockUnit = form.product_unit ? Number(form.product_unit) : null;
     const payload = {
@@ -221,6 +227,7 @@ export default function Products() {
 
   const submitPrice = async (event) => {
     event.preventDefault();
+    if (savingPrice) return;
     setPriceError('');
     setSavingPrice(true);
     try {

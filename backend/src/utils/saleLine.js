@@ -4,6 +4,9 @@ const DISCOUNT_TYPES = new Set(['none', 'percentage', 'fixed']);
 const TAX_TYPES = new Set(['none', 'exclusive', 'inclusive']);
 
 function nonNegativeNumber(value, label) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+    throw new HttpError(422, `${label} must be a valid number greater than or equal to zero.`);
+  }
   const number = Number(value);
   if (!Number.isFinite(number) || number < 0) {
     throw new HttpError(422, `${label} must be a valid number greater than or equal to zero.`);
@@ -12,6 +15,9 @@ function nonNegativeNumber(value, label) {
 }
 
 function positiveNumber(value, label) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+    throw new HttpError(422, `${label} must be greater than zero.`);
+  }
   const number = Number(value);
   if (!Number.isFinite(number) || number <= 0) {
     throw new HttpError(422, `${label} must be greater than zero.`);
@@ -29,9 +35,13 @@ function cleanOptionalText(value, maxLength, label) {
   return text || null;
 }
 
-function computeSaleLine(item = {}, index = 0) {
+function computeSaleLine(rawItem = {}, index = 0, { allowManual = true } = {}) {
   const itemNumber = index + 1;
-  const manual = isManualSaleItem(item);
+  if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+    throw new HttpError(422, `Item ${itemNumber} must be a valid line item object.`);
+  }
+  const item = rawItem;
+  const manual = allowManual ? isManualSaleItem(item) : false;
   const quantity = positiveNumber(item.quantity, `Quantity for item ${itemNumber}`);
   const price = nonNegativeNumber(item.product_price, `Selling price for item ${itemNumber}`);
   const lineTotal = quantity * price;
@@ -82,6 +92,19 @@ function computeSaleLine(item = {}, index = 0) {
   const netUnitPrice = price - discountAmount / quantity + (taxType === 'exclusive' ? taxAmount / quantity : 0);
   const subTotal = taxedBase + (taxType === 'exclusive' ? taxAmount : 0);
 
+  let saleUnitId = null;
+  if (item.sale_unit_id !== undefined && item.sale_unit_id !== null && item.sale_unit_id !== '') {
+    saleUnitId = Number(item.sale_unit_id);
+    if (!Number.isInteger(saleUnitId) || saleUnitId <= 0) {
+      throw new HttpError(422, `Sale unit for item ${itemNumber} is invalid.`);
+    }
+  }
+
+  let unitQuantity = null;
+  if (item.unit_quantity !== undefined && item.unit_quantity !== null && item.unit_quantity !== '') {
+    unitQuantity = positiveNumber(item.unit_quantity, `Display quantity for item ${itemNumber}`);
+  }
+
   return {
     product_id: productId,
     item_name: itemName,
@@ -95,13 +118,11 @@ function computeSaleLine(item = {}, index = 0) {
     discount_type: discountType,
     discount_value: discountValue,
     discount_amount: discountAmount,
-    sale_unit_id: item.sale_unit_id || null,
+    sale_unit_id: saleUnitId,
     // Quantity as typed by the cashier in the chosen display unit (e.g. "5"
     // for 5 feet of wire). Purely a display snapshot; `quantity` above is
     // always already converted to the product's stock unit for pricing/stock.
-    unit_quantity: item.unit_quantity === undefined || item.unit_quantity === null || item.unit_quantity === ''
-      ? null
-      : Number(item.unit_quantity),
+    unit_quantity: unitQuantity,
     quantity,
     sub_total: subTotal,
   };

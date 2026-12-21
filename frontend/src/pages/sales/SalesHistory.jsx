@@ -10,19 +10,25 @@ export default function SalesHistory() {
   const [sales, setSales] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [totalCount, setTotalCount] = useState(0);
   const [selected, setSelected] = useState(null);
   const [error, setError] = useState('');
   const requestSeqRef = useRef(0);
   const hasLoadedOnceRef = useRef(false);
 
-  const load = useCallback((query = search) => {
+  const load = useCallback((query = search, pageNum = page) => {
     const seq = ++requestSeqRef.current;
     if (!hasLoadedOnceRef.current) setLoading(true);
     setError('');
-    SalesAPI.list({ reference_code: query || undefined, per_page: 50 })
+    SalesAPI.list({ reference_code: query || undefined, page: pageNum, per_page: 50 })
       .then((r) => {
         if (seq !== requestSeqRef.current) return;
-        setSales(r.data.data || r.data);
+        const rows = r.data.data || r.data;
+        setSales(Array.isArray(rows) ? rows : []);
+        setTotalPages(Number(r.data.total_pages || 1));
+        setTotalCount(Number(r.data.total ?? (Array.isArray(rows) ? rows.length : 0)));
         hasLoadedOnceRef.current = true;
       })
       .catch((requestError) => {
@@ -32,20 +38,20 @@ export default function SalesHistory() {
       .finally(() => {
         if (seq === requestSeqRef.current) setLoading(false);
       });
-  }, [search]);
+  }, [search, page]);
 
   useEffect(() => {
     const delay = hasLoadedOnceRef.current && search ? 220 : 0;
-    const timer = setTimeout(() => load(search), delay);
+    const timer = setTimeout(() => load(search, page), delay);
     return () => clearTimeout(timer);
-  }, [load, search]);
+  }, [load, search, page]);
 
   return (
     <div>
       <PageHeader title="Sales History" subtitle="All completed POS sales." />
       {error && <div className="mb-4 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
       <Card className="p-4 mb-4">
-        <input className={inputClass + ' max-w-xs'} placeholder="Search by invoice ref…" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <input className={inputClass + ' max-w-xs'} placeholder="Search by invoice ref…" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
       </Card>
       <Card>
         <table className="w-full text-sm">
@@ -66,13 +72,22 @@ export default function SalesHistory() {
                 <td className="px-4 py-2.5">{formatMoney(s.grand_total)}</td>
                 <td className="px-4 py-2.5 capitalize">
                   <div>{s.payment_status}</div>
-                  {s.payment_status !== 'paid' && <div className="text-[11px] normal-case text-amber-700">Due {formatMoney(Math.max(0, Number(s.grand_total) - Number(s.paid_amount)))}{s.due_date ? ` · ${formatDate(s.due_date)}` : ''}</div>}
+                  {s.payment_status !== 'paid' && <div className="text-[11px] normal-case text-amber-700">Due {formatMoney(Math.max(0, Number(s.grand_total) - Number(s.returned_amount || 0) - Number(s.paid_amount)))}{s.due_date ? ` · ${formatDate(s.due_date)}` : ''}</div>}
                 </td>
                 <td className="px-4 py-2.5"><div className="flex justify-end"><DocumentActions type="sale" record={s} allowReceipt compact /></div></td>
               </tr>
             ))}
           </tbody>
         </table>
+        {totalPages > 1 && (
+          <div className="flex items-center justify-between px-4 py-3 border-t border-slate-200 text-xs text-graphite-600">
+            <span>Page {page} of {totalPages} ({totalCount} sales)</span>
+            <div className="flex gap-2">
+              <Button type="button" variant="secondary" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>Previous</Button>
+              <Button type="button" variant="secondary" disabled={page >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}>Next</Button>
+            </div>
+          </div>
+        )}
       </Card>
 
       <Modal open={!!selected} onClose={() => setSelected(null)} title={`Invoice ${selected?.reference_code || ''}`} width="max-w-xl">
@@ -106,7 +121,7 @@ export default function SalesHistory() {
             </div>
             <div className="grid grid-cols-3 gap-2 rounded-md bg-slate-50 p-2 text-xs">
               <div><span className="block text-graphite-500">Paid</span><strong>{formatMoney(selected.paid_amount)}</strong></div>
-              <div><span className="block text-graphite-500">Balance due</span><strong>{formatMoney(Math.max(0, Number(selected.grand_total) - Number(selected.paid_amount)))}</strong></div>
+              <div><span className="block text-graphite-500">Balance due</span><strong>{formatMoney(Math.max(0, Number(selected.grand_total) - Number(selected.returned_amount || 0) - Number(selected.paid_amount)))}</strong></div>
               <div><span className="block text-graphite-500">Due date</span><strong>{selected.due_date ? formatDate(selected.due_date) : '—'}</strong></div>
             </div>
             <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">

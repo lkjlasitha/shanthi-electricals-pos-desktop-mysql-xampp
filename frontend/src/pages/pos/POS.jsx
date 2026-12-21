@@ -6,6 +6,7 @@ import {
 import { Button, Card, Modal, inputClass } from '../../components/ui.jsx';
 import { formatMoney, todayISO } from '../../utils/format';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { useDialog } from '../../context/DialogContext.jsx';
 import DocumentActions from '../../components/DocumentActions.jsx';
 import { compatibleUnits, convertUnits, defaultUnitId, findUnit } from '../../utils/units';
 
@@ -40,6 +41,7 @@ function stockForWarehouse(product, selectedWarehouseId) {
 
 export default function POS() {
   const { user } = useAuth();
+  const { confirm } = useDialog();
   const [warehouses, setWarehouses] = useState([]);
   const [warehouseId, setWarehouseId] = useState(user?.warehouse_id || '');
   const [categories, setCategories] = useState([]);
@@ -63,6 +65,7 @@ export default function POS() {
   const [units, setUnits] = useState([]);
   const [submitting, setSubmitting] = useState('');
   const [holds, setHolds] = useState([]);
+  const [holdBusyId, setHoldBusyId] = useState(null);
   const [holdsOpen, setHoldsOpen] = useState(false);
   const barcodeInputRef = useRef(null);
   const quickItemNameRef = useRef(null);
@@ -106,8 +109,8 @@ export default function POS() {
         const preferred = rows.find((w) => w.is_default) || rows[0];
         return preferred ? String(preferred.id) : '';
       });
-    });
-    CategoriesAPI.list({ per_page: 100 }).then((res) => setCategories(res.data.data || res.data));
+    }).catch(() => {});
+    CategoriesAPI.list({ per_page: 100 }).then((res) => setCategories(res.data.data || res.data)).catch(() => {});
     UnitsAPI.list({ per_page: 200 }).then((res) => setUnits(res.data.data || res.data)).catch(() => {});
     loadCustomers();
     RegisterAPI.current().then((res) => setRegister(res.data.data)).catch(() => {});
@@ -174,13 +177,16 @@ export default function POS() {
           ? { ...line, quantity: String(numericValue(line.quantity) + 1) }
           : line);
       }
+      const initialStockQty = initialUnit && product.stockUnit
+        ? convertUnits(1, initialUnit, product.stockUnit)
+        : 1;
       return [...previous, {
         line_id: lineId,
         product,
         is_manual: false,
         item_name: product.name,
         item_code: product.code || '',
-        quantity: '1',
+        quantity: String(initialStockQty),
         // For length-based products (wire/cable), unit_id/unit_quantity track
         // what the cashier actually typed (e.g. "5" while unit = Foot); the
         // `quantity` above always stays in the product's stock unit (meters)
@@ -368,10 +374,13 @@ export default function POS() {
       if (!Number.isFinite(quantity) || quantity <= 0) return `${label}: quantity must be greater than zero.`;
       if (line.price === '' || !Number.isFinite(price) || price < 0) return `${label}: enter a valid selling price.`;
       if (line.is_manual && !String(line.item_name || '').trim()) return `Manual item ${index + 1} needs a name.`;
+      if (discountValue < 0) return `${label}: discount cannot be negative.`;
       if (line.discount_type === 'percentage' && discountValue > 100) return `${label}: percentage discount cannot exceed 100%.`;
       if (lineDiscountAmount(line) > lineBaseTotal(line)) return `${label}: discount cannot exceed the item total.`;
     }
 
+    if (orderDiscount < 0) return 'Order discount cannot be negative.';
+    if (numericValue(taxRate) < 0) return 'Tax percentage cannot be negative.';
     if (orderDiscount > subTotal) return 'Order discount cannot exceed the sale subtotal.';
     if (receivedAmount !== '' && (!Number.isFinite(Number(receivedAmount)) || Number(receivedAmount) < 0)) {
       return 'Enter a valid received amount.';
@@ -383,6 +392,7 @@ export default function POS() {
     setCart([]);
     setDiscount('0');
     setTaxRate('0');
+    setPaymentType('cash');
     setReceivedAmount('');
     setQuickItem({ name: '', price: '', quantity: '1' });
     setShowQuickItem(false);
@@ -499,19 +509,28 @@ export default function POS() {
   };
 
   const resumeHold = async (hold) => {
+    if (holdBusyId) return;
+    if (cart.length > 0) {
+      const ok = await confirm('Resuming this held cart will replace the items currently in your cart. Continue?', {
+        title: 'Replace active cart?',
+        confirmLabel: 'Replace cart',
+      });
+      if (!ok) return;
+    }
     const restoredLines = (hold.items || []).map((item) => {
       const product = item.Product || { id: item.product_id, name: `Product #${item.product_id}`, product_price: item.price, product_cost: 0 };
       const lineUnits = compatibleUnits(product, units);
       const initialUnit = lineUnits.length ? findUnit(defaultUnitId(product), units) || lineUnits[0] : null;
+      const stockUnit = product.stockUnit || findUnit(product.product_unit, units);
       return {
         line_id: `product-${product.id}`,
-        product,
+        product: stockUnit && !product.stockUnit ? { ...product, stockUnit } : product,
         is_manual: false,
         item_name: product.name,
         item_code: product.code || '',
         quantity: String(item.quantity),
         unit_id: initialUnit ? initialUnit.id : null,
-        unit_quantity: initialUnit ? String(convertUnits(Number(item.quantity), product.stockUnit, initialUnit)) : null,
+        unit_quantity: initialUnit ? String(convertUnits(Number(item.quantity), stockUnit, initialUnit)) : null,
         price: String(item.price ?? product.product_price ?? 0),
         standard_price: String(product.product_price ?? item.price ?? 0),
         cost_price: String(product.product_cost ?? 0),
@@ -522,10 +541,11 @@ export default function POS() {
       };
     });
 
+    setHoldBusyId(hold.id);
     try {
       await QuotationsHoldsAPI.deleteHold(hold.id);
       if (hold.warehouse_id) setWarehouseId(String(hold.warehouse_id));
-      if (hold.customer_id) setCustomerId(String(hold.customer_id));
+      setCustomerId(hold.customer_id ? String(hold.customer_id) : '');
       setCart(restoredLines);
       setHoldsOpen(false);
       loadHolds();
@@ -535,16 +555,22 @@ export default function POS() {
     } catch (error) {
       setMessage(error.response?.data?.message || 'Could not resume held cart.');
       setMessageType('error');
+    } finally {
+      setHoldBusyId(null);
     }
   };
 
   const discardHold = async (hold) => {
+    if (holdBusyId) return;
+    setHoldBusyId(hold.id);
     try {
       await QuotationsHoldsAPI.deleteHold(hold.id);
       loadHolds();
     } catch (error) {
       setMessage(error.response?.data?.message || 'Could not delete held cart.');
       setMessageType('error');
+    } finally {
+      setHoldBusyId(null);
     }
   };
 
@@ -900,7 +926,11 @@ export default function POS() {
           <select className={inputClass} value={paymentType} onChange={(event) => {
             const method = event.target.value;
             setPaymentType(method);
-            if (method === 'credit' && receivedAmount === '') setReceivedAmount('0');
+            if (method === 'credit') {
+              setReceivedAmount('0');
+            } else if (receivedAmount === '0') {
+              setReceivedAmount('');
+            }
           }}>
             <option value="cash">Cash</option>
             <option value="card">Card</option>
@@ -944,8 +974,12 @@ export default function POS() {
                     </div>
                   </div>
                   <div className="flex gap-2">
-                    <Button type="button" className="px-2.5 py-1 text-xs" onClick={() => resumeHold(hold)}>Resume</Button>
-                    <Button type="button" variant="danger" className="px-2.5 py-1 text-xs" onClick={() => discardHold(hold)}>Discard</Button>
+                    <Button type="button" className="px-2.5 py-1 text-xs" disabled={holdBusyId !== null} onClick={() => resumeHold(hold)}>
+                      {holdBusyId === hold.id ? 'Working…' : 'Resume'}
+                    </Button>
+                    <Button type="button" variant="danger" className="px-2.5 py-1 text-xs" disabled={holdBusyId !== null} onClick={() => discardHold(hold)}>
+                      Discard
+                    </Button>
                   </div>
                 </div>
               );

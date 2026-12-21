@@ -8,6 +8,8 @@ function applyDatabaseConfig(config, { dataDirectory } = {}) {
   process.env.DEFAULT_TIMEZONE = process.env.DEFAULT_TIMEZONE || 'Asia/Colombo';
   if (Array.isArray(config.dnsServers) && config.dnsServers.length) {
     process.env.MONGODB_DNS_SERVERS = config.dnsServers.join(',');
+  } else {
+    delete process.env.MONGODB_DNS_SERVERS;
   }
   configureProcessDnsServers({ explicitValue: process.env.MONGODB_DNS_SERVERS });
   if (dataDirectory) process.env.POS_DATA_DIR = dataDirectory;

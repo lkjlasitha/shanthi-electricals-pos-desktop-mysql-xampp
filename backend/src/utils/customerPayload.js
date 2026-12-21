@@ -34,7 +34,8 @@ function normalizeCustomerPayload(source = {}, { partial = false } = {}) {
   for (const [field, maxLength] of Object.entries(TEXT_FIELDS)) {
     if (partial && !Object.prototype.hasOwnProperty.call(source, field)) continue;
     const required = field === 'name' || field === 'phone';
-    data[field] = cleanText(source[field], field === 'name' ? 'Name' : field === 'phone' ? 'Phone number' : field.replace('_', ' '), maxLength, { required });
+    const cleaned = cleanText(source[field], field === 'name' ? 'Name' : field === 'phone' ? 'Phone number' : field.replace('_', ' '), maxLength, { required });
+    data[field] = !partial && field === 'country' && cleaned === null ? 'Sri Lanka' : cleaned;
   }
 
   if (!partial || Object.prototype.hasOwnProperty.call(source, 'customer_type')) {
@@ -50,14 +51,20 @@ function normalizeCustomerPayload(source = {}, { partial = false } = {}) {
     data.credit_limit = optionalMoney(source.credit_limit, 'Credit limit', { nullable: true });
   }
   if (!partial || Object.prototype.hasOwnProperty.call(source, 'payment_terms_days')) {
-    const days = Number(source.payment_terms_days ?? 30);
+    const rawDays = source.payment_terms_days;
+    const days = rawDays === undefined || rawDays === null || rawDays === '' ? 30 : Number(rawDays);
     if (!Number.isInteger(days) || days < 0 || days > 3650) {
       throw new HttpError(422, 'Payment terms must be a whole number from 0 to 3650 days.');
     }
     data.payment_terms_days = days;
   }
   if (!partial || Object.prototype.hasOwnProperty.call(source, 'is_active')) {
-    data.is_active = source.is_active === undefined ? true : Boolean(source.is_active);
+    const raw = source.is_active;
+    data.is_active = raw === undefined
+      ? true
+      : typeof raw === 'string'
+        ? !['false', '0', ''].includes(raw.trim().toLowerCase())
+        : Boolean(raw);
   }
 
   return data;

@@ -28,6 +28,8 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     const token = getStoredToken();
     if (!token) {
+      clearStoredAuth();
+      setUser(null);
       setLoading(false);
       return;
     }

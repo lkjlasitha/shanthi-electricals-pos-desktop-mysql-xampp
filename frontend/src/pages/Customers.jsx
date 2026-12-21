@@ -78,6 +78,7 @@ export default function Customers() {
 
   const submit = async (event) => {
     event.preventDefault();
+    if (saving) return;
     if (!form.name.trim()) { setFormError('Name is required.'); return; }
     if (!form.phone.trim()) { setFormError('Phone number is required.'); return; }
     setSaving(true);
@@ -194,10 +195,10 @@ export default function Customers() {
               </select>
             </Field>
             <Field label="Opening balance" hint="A pre-existing debt not tied to any bill.">
-              <input type="number" step="any" className={inputClass} value={form.opening_balance} onChange={(e) => setForm({ ...form, opening_balance: e.target.value })} />
+              <input type="number" min="0" step="any" className={inputClass} value={form.opening_balance} onChange={(e) => setForm({ ...form, opening_balance: e.target.value })} />
             </Field>
             <Field label="Credit limit" hint="Leave blank for no limit. You'll be warned at checkout if exceeded.">
-              <input type="number" step="any" className={inputClass} value={form.credit_limit} onChange={(e) => setForm({ ...form, credit_limit: e.target.value })} />
+              <input type="number" min="0" step="any" className={inputClass} value={form.credit_limit} onChange={(e) => setForm({ ...form, credit_limit: e.target.value })} />
             </Field>
             <Field label="Payment terms (days)" hint="Used to calculate due dates for part-paid and credit bills.">
               <input type="number" min="0" max="3650" step="1" className={inputClass} value={form.payment_terms_days} onChange={(e) => setForm({ ...form, payment_terms_days: e.target.value })} />
@@ -209,7 +210,7 @@ export default function Customers() {
             Active customer
           </label>
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setModalOpen(false)}>Cancel</Button>
+            <Button type="button" variant="secondary" disabled={saving} onClick={() => setModalOpen(false)}>Cancel</Button>
             <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save'}</Button>
           </div>
         </form>

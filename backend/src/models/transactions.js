@@ -128,6 +128,7 @@ const Sale = sequelize.define('Sale', {
   discount: money(),
   shipping: money(),
   grand_total: money(),
+  returned_amount: money(),
   received_amount: money(),
   paid_amount: money(),
   payment_type: { type: DataTypes.ENUM('cash', 'card', 'bank_transfer', 'credit'), defaultValue: 'cash' },

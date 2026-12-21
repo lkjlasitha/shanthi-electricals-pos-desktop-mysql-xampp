@@ -48,8 +48,9 @@ export default function CustomerProfile() {
   useEffect(load, [id]);
 
   const openPaySale = (sale) => {
-    setPayModal({ mode: 'sale', sale });
-    setAmount(String((Number(sale.grand_total) - Number(sale.paid_amount)).toFixed(2)));
+    const saleDue = Number(sale.due_amount ?? Math.max(0, Number(sale.grand_total || 0) - Number(sale.returned_amount || 0) - Number(sale.paid_amount || 0)));
+    setPayModal({ mode: 'sale', sale: { ...sale, due_amount: saleDue } });
+    setAmount(saleDue.toFixed(2));
     setMethod('cash'); setReference(''); setPaymentNote(''); setPayError('');
   };
   const openPayAccount = () => {
@@ -60,6 +61,7 @@ export default function CustomerProfile() {
 
   const submitPayment = async (event) => {
     event.preventDefault();
+    if (saving) return;
     const value = Number(amount);
     if (!Number.isFinite(value) || value <= 0) { setPayError('Enter a valid amount greater than zero.'); return; }
     setSaving(true);
@@ -245,7 +247,7 @@ export default function CustomerProfile() {
         </div>
       </div>
 
-      <Modal open={!!payModal} onClose={() => setPayModal(null)} title={payModal?.mode === 'sale' ? `Record payment for ${payModal.sale.reference_code}` : 'Record account payment'}>
+      <Modal open={!!payModal} onClose={() => { if (!saving) setPayModal(null); }} title={payModal?.mode === 'sale' ? `Record payment for ${payModal.sale.reference_code}` : 'Record account payment'}>
         <form onSubmit={submitPayment} className="space-y-3">
           {payError && <div className="text-sm text-red-600 bg-red-50 border border-red-100 rounded-md px-3 py-2">{payError}</div>}
           {payModal?.mode === 'account' && (
@@ -253,7 +255,7 @@ export default function CustomerProfile() {
               This receipt is applied to the opening balance first, then to the oldest unpaid bills. Maximum: {formatMoney(summary.total_due)}.
             </div>
           )}
-          <Field label="Amount"><input type="number" min="0.01" max={payModal?.mode === 'sale' ? payModal.sale.due_amount : summary.total_due} step="any" className={inputClass} value={amount} onChange={(e) => setAmount(e.target.value)} autoFocus /></Field>
+          <Field label="Amount"><input type="number" min="0.01" max={Number((Number(payModal?.mode === 'sale' ? payModal.sale.due_amount : summary.total_due || 0) + 0.005).toFixed(2))} step="any" className={inputClass} value={amount} onChange={(e) => setAmount(e.target.value)} autoFocus /></Field>
           <Field label="Method">
             <select className={inputClass} value={method} onChange={(e) => setMethod(e.target.value)}>
               <option value="cash">Cash</option>
@@ -266,7 +268,7 @@ export default function CustomerProfile() {
           <Field label="Reference (optional)"><input className={inputClass} value={reference} onChange={(e) => setReference(e.target.value)} /></Field>
           <Field label="Note (optional)"><textarea rows={2} className={inputClass} value={paymentNote} onChange={(e) => setPaymentNote(e.target.value)} /></Field>
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setPayModal(null)}>Cancel</Button>
+            <Button type="button" variant="secondary" disabled={saving} onClick={() => setPayModal(null)}>Cancel</Button>
             <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Record payment'}</Button>
           </div>
         </form>

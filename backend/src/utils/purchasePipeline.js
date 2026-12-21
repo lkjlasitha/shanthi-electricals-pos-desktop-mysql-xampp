@@ -1,10 +1,13 @@
 const HttpError = require('./httpError');
-const { addDaysISO } = require('./date');
+const { addDaysISO, cleanISODate } = require('./date');
 
 const PURCHASE_STATUSES = new Set(['pending', 'ordered', 'partially_received', 'received', 'cancelled']);
 const PURCHASE_PAYMENT_METHODS = new Set(['cash', 'card', 'bank_transfer', 'cheque', 'credit', 'other']);
 
 function nonNegativeNumber(value, label) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+    throw new HttpError(422, `${label} must be a valid number greater than or equal to zero.`);
+  }
   const number = Number(value);
   if (!Number.isFinite(number) || number < 0) {
     throw new HttpError(422, `${label} must be a valid number greater than or equal to zero.`);
@@ -13,6 +16,9 @@ function nonNegativeNumber(value, label) {
 }
 
 function positiveNumber(value, label) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+    throw new HttpError(422, `${label} must be greater than zero.`);
+  }
   const number = Number(value);
   if (!Number.isFinite(number) || number <= 0) {
     throw new HttpError(422, `${label} must be greater than zero.`);
@@ -21,6 +27,9 @@ function positiveNumber(value, label) {
 }
 
 function positiveInteger(value, label) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+    throw new HttpError(422, `${label} must be a valid record ID.`);
+  }
   const number = Number(value);
   if (!Number.isInteger(number) || number <= 0) {
     throw new HttpError(422, `${label} must be a valid record ID.`);
@@ -29,15 +38,7 @@ function positiveInteger(value, label) {
 }
 
 function cleanDate(value, label, { required = false } = {}) {
-  if (value === undefined || value === null || value === '') {
-    if (required) throw new HttpError(422, `${label} is required.`);
-    return null;
-  }
-  const date = String(value);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(new Date(`${date}T00:00:00Z`).getTime())) {
-    throw new HttpError(422, `${label} must be a valid date.`);
-  }
-  return date;
+  return cleanISODate(value, label, { required });
 }
 
 function normalizePurchaseStatus(value, { forCreate = false } = {}) {

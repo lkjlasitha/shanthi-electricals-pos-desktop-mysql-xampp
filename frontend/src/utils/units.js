@@ -26,7 +26,9 @@ export function convertUnits(quantity, fromUnit, toUnit) {
 // one option -- that's the signal to show a unit picker in the cart line.
 // `allUnits` is the full Units master list (already includes base_unit_id).
 export function compatibleUnits(product, allUnits = []) {
-  const refUnit = product?.saleUnit || product?.stockUnit;
+  const refUnit = product?.saleUnit
+    || product?.stockUnit
+    || findUnit(product?.sale_unit || product?.product_unit, allUnits);
   if (!refUnit?.base_unit_id) return [];
   const siblings = allUnits.filter((unit) => unit.base_unit_id === refUnit.base_unit_id);
   return siblings.length > 1 ? siblings : [];

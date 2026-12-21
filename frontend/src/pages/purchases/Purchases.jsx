@@ -191,7 +191,7 @@ export default function Purchases() {
 
   const subTotal = useMemo(() => items.reduce((sum, item) => sum + lineTotal(item), 0), [items]);
   const orderTax = useMemo(() => ((subTotal - Number(discount || 0)) * Number(taxRate || 0)) / 100, [subTotal, discount, taxRate]);
-  const grandTotal = useMemo(() => subTotal - Number(discount || 0) + Number(shipping || 0) + orderTax, [subTotal, discount, shipping, orderTax]);
+  const grandTotal = useMemo(() => Math.max(0, subTotal - Number(discount || 0) + Number(shipping || 0) + orderTax), [subTotal, discount, shipping, orderTax]);
 
   const resetForm = () => {
     setDate(todayISO());
@@ -445,8 +445,12 @@ export default function Purchases() {
             <Field label="Discount"><input type="number" min="0" step="any" className={inputClass} value={discount} onChange={(event) => setDiscount(event.target.value)} /></Field>
             <Field label="Shipping"><input type="number" min="0" step="any" className={inputClass} value={shipping} onChange={(event) => setShipping(event.target.value)} /></Field>
             <Field label="Tax %"><input type="number" min="0" step="any" className={inputClass} value={taxRate} onChange={(event) => setTaxRate(event.target.value)} /></Field>
-            <Field label="Initial payment"><select className={inputClass} value={paymentType} onChange={(event) => setPaymentType(event.target.value)}><option value="cash">Cash</option><option value="card">Card</option><option value="bank_transfer">Bank transfer</option><option value="cheque">Cheque</option><option value="credit">Credit / no payment</option></select></Field>
-            <Field label={`Paid now (bill total ${grandTotal.toFixed(2)})`} hint="Leave blank for full payment, or zero for unpaid."><input type="number" min="0" max={Math.max(0, grandTotal)} step="any" className={inputClass} value={paidAmount} onChange={(event) => setPaidAmount(event.target.value)} /></Field>
+            <Field label="Initial payment"><select className={inputClass} value={paymentType} onChange={(event) => {
+              const method = event.target.value;
+              setPaymentType(method);
+              if (method === 'credit') setPaidAmount('');
+            }}><option value="cash">Cash</option><option value="card">Card</option><option value="bank_transfer">Bank transfer</option><option value="cheque">Cheque</option><option value="credit">Credit / no payment</option></select></Field>
+            <Field label={`Paid now (bill total ${grandTotal.toFixed(2)})`} hint="Leave blank for full payment, or zero for unpaid."><input type="number" min="0" max={Number((Math.max(0, grandTotal) + 0.005).toFixed(2))} step="any" disabled={paymentType === 'credit'} className={inputClass} value={paidAmount} onChange={(event) => setPaidAmount(event.target.value)} /></Field>
             <Field label="Payment reference"><input className={inputClass} maxLength={150} value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} placeholder="Cheque / bank reference" /></Field>
             <div className="sm:col-span-2"><Field label="Bill notes"><input className={inputClass} maxLength={5000} value={notes} onChange={(event) => setNotes(event.target.value)} /></Field></div>
           </div>
@@ -509,7 +513,7 @@ export default function Purchases() {
           {paymentError && <div className="rounded-md border border-red-100 bg-red-50 px-3 py-2 text-sm text-red-700">{paymentError}</div>}
           <div className="rounded-md bg-slate-50 p-3 text-sm">Outstanding before payment: <strong>{formatMoney(outstanding(paymentTarget))}</strong></div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field label="Amount"><input required type="number" min="0.01" max={outstanding(paymentTarget)} step="any" className={inputClass} value={paymentForm.amount} onChange={(event) => setPaymentForm({ ...paymentForm, amount: event.target.value })} /></Field>
+            <Field label="Amount"><input required type="number" min="0.01" max={Number((outstanding(paymentTarget) + 0.005).toFixed(2))} step="any" className={inputClass} value={paymentForm.amount} onChange={(event) => setPaymentForm({ ...paymentForm, amount: event.target.value })} /></Field>
             <Field label="Payment date"><input required type="date" className={inputClass} value={paymentForm.paid_on} onChange={(event) => setPaymentForm({ ...paymentForm, paid_on: event.target.value })} /></Field>
             <Field label="Method"><select className={inputClass} value={paymentForm.paying_method} onChange={(event) => setPaymentForm({ ...paymentForm, paying_method: event.target.value })}><option value="cash">Cash</option><option value="card">Card</option><option value="bank_transfer">Bank transfer</option><option value="cheque">Cheque</option><option value="other">Other</option></select></Field>
             <Field label="Reference"><input className={inputClass} maxLength={150} value={paymentForm.reference} onChange={(event) => setPaymentForm({ ...paymentForm, reference: event.target.value })} /></Field>

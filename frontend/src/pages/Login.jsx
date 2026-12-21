@@ -16,8 +16,10 @@ export default function Login() {
     setError('');
     setLoading(true);
     try {
-      await login(email, password);
-      navigate('/pos');
+      const signedIn = await login(email, password);
+      const canSell = signedIn?.Role?.name === 'admin'
+        || (Array.isArray(signedIn?.Role?.permissions) && signedIn.Role.permissions.includes('sales.create'));
+      navigate(canSell ? '/pos' : '/dashboard');
     } catch (err) {
       setError(err.response?.data?.message || 'Login failed. Check your email and password.');
     } finally {

@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { ReturnsAPI, SalesAPI, PurchasesAPI } from '../api/endpoints';
 import { PageHeader, Card, Button, Modal, Field, inputClass } from '../components/ui.jsx';
 import { formatMoney, formatDate, todayISO } from '../utils/format';
+import { useAuth } from '../context/AuthContext.jsx';
 import DocumentActions from '../components/DocumentActions.jsx';
 
 function asList(response) {
@@ -10,12 +11,16 @@ function asList(response) {
 }
 
 export default function Returns() {
+  const { hasPermission } = useAuth();
+  const canCreateSaleReturn = hasPermission('sales.create');
+  const canCreatePurchaseReturn = hasPermission('purchases.create');
   const [searchParams, setSearchParams] = useSearchParams();
   const [saleReturns, setSaleReturns] = useState([]);
   const [purchaseReturns, setPurchaseReturns] = useState([]);
   const [sales, setSales] = useState([]);
   const [purchases, setPurchases] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [pageError, setPageError] = useState('');
   const [success, setSuccess] = useState('');
 
   const [returnType, setReturnType] = useState(null);
@@ -30,6 +35,7 @@ export default function Returns() {
 
   const load = async () => {
     setLoading(true);
+    setPageError('');
     try {
       const [saleReturnResponse, purchaseReturnResponse, salesResponse, purchasesResponse] = await Promise.all([
         ReturnsAPI.listSaleReturns(),
@@ -41,6 +47,8 @@ export default function Returns() {
       setPurchaseReturns(asList(purchaseReturnResponse));
       setSales(asList(salesResponse));
       setPurchases(asList(purchasesResponse));
+    } catch (error) {
+      setPageError(error.response?.data?.message || 'Returns could not be loaded.');
     } finally {
       setLoading(false);
     }
@@ -106,6 +114,7 @@ export default function Returns() {
 
   const submitReturn = async (event) => {
     event.preventDefault();
+    if (saving) return;
     setFormError('');
     if (!sourceId) return setFormError(`Select the original ${returnType === 'sale' ? 'sale' : 'purchase'}.`);
     if (!selectedItems.length) return setFormError('Enter a return quantity for at least one item.');
@@ -158,12 +167,13 @@ export default function Returns() {
         subtitle="Create customer credit notes and supplier returns against the original transaction. Returned quantities are checked automatically."
         actions={(
           <>
-            <Button variant="secondary" onClick={() => openReturn('purchase')}>+ Supplier Return</Button>
-            <Button onClick={() => openReturn('sale')}>+ Customer Return</Button>
+            {canCreatePurchaseReturn && <Button variant="secondary" onClick={() => openReturn('purchase')}>+ Supplier Return</Button>}
+            {canCreateSaleReturn && <Button onClick={() => openReturn('sale')}>+ Customer Return</Button>}
           </>
         )}
       />
 
+      {pageError && <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{pageError}</div>}
       {success && <div className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{success}</div>}
       {loading && <div className="text-sm text-graphite-500">Loading returns…</div>}
 
@@ -215,7 +225,7 @@ export default function Returns() {
         </Card>
       </div>
 
-      <Modal open={!!returnType} onClose={() => setReturnType(null)} title={returnType === 'sale' ? 'New Customer Return' : 'New Supplier Return'} width="max-w-4xl">
+      <Modal open={!!returnType} onClose={() => { if (!saving) setReturnType(null); }} title={returnType === 'sale' ? 'New Customer Return' : 'New Supplier Return'} width="max-w-4xl">
         <form onSubmit={submitReturn}>
           {formError && <div className="mb-3 rounded-md border border-red-100 bg-red-50 px-3 py-2 text-sm text-red-600">{formError}</div>}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -268,7 +278,7 @@ export default function Returns() {
           <Field label="Reason / notes"><textarea rows={2} className={inputClass} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Optional return reason, condition, or supplier note" /></Field>
           <div className="flex items-center justify-between border-t border-slate-200 pt-4">
             <div className="font-display font-semibold">Return total: <span className="text-copper-600">{formatMoney(returnTotal)}</span></div>
-            <div className="flex gap-2"><Button type="button" variant="secondary" onClick={() => setReturnType(null)}>Cancel</Button><Button type="submit" disabled={saving || !sourceData}>{saving ? 'Saving…' : 'Create Return'}</Button></div>
+            <div className="flex gap-2"><Button type="button" variant="secondary" disabled={saving} onClick={() => setReturnType(null)}>Cancel</Button><Button type="submit" disabled={saving || !sourceData}>{saving ? 'Saving…' : 'Create Return'}</Button></div>
           </div>
         </form>
       </Modal>

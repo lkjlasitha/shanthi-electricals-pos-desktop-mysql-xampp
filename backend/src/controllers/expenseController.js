@@ -1,5 +1,5 @@
 const { Expense, ExpenseCategory, Warehouse } = require('../models/associations');
-const { asyncHandler } = require('../utils/helpers');
+const { asyncHandler, escapeLike } = require('../utils/helpers');
 const { Op } = require('../config/db');
 const HttpError = require('../utils/httpError');
 const { cleanDate, nonNegativeNumber, positiveInteger } = require('../utils/purchasePipeline');
@@ -38,9 +38,14 @@ function normalizeExpensePayload(body = {}, { partial = false } = {}) {
 
 const list = asyncHandler(async (req, res) => {
   const where = {};
-  if (req.query.from_date && req.query.to_date) where.date = { [Op.between]: [req.query.from_date, req.query.to_date] };
-  if (req.query.warehouse_id) where.warehouse_id = Number(req.query.warehouse_id);
-  if (req.query.search) where.title = { [Op.like]: `%${req.query.search}%` };
+  const fromDate = cleanDate(req.query.from_date, 'From date');
+  const toDate = cleanDate(req.query.to_date, 'To date');
+  if (fromDate && toDate && fromDate > toDate) throw new HttpError(422, 'From date must not be after to date.');
+  if (fromDate && toDate) where.date = { [Op.between]: [fromDate, toDate] };
+  else if (fromDate) where.date = { [Op.gte]: fromDate };
+  else if (toDate) where.date = { [Op.lte]: toDate };
+  if (req.query.warehouse_id) where.warehouse_id = positiveInteger(req.query.warehouse_id, 'Warehouse');
+  if (req.query.search) where.title = { [Op.like]: `%${escapeLike(req.query.search)}%` };
   const expenses = await Expense.findAll({ where, include: [ExpenseCategory, Warehouse], order: [['id', 'DESC']] });
   res.json({ data: expenses });
 });
@@ -53,14 +58,16 @@ const getOne = asyncHandler(async (req, res) => {
 
 const create = asyncHandler(async (req, res) => {
   const expense = await Expense.create(normalizeExpensePayload(req.body));
-  res.status(201).json({ data: expense });
+  const full = await Expense.findByPk(expense.id, { include: [ExpenseCategory, Warehouse] });
+  res.status(201).json({ data: full });
 });
 
 const update = asyncHandler(async (req, res) => {
   const expense = await Expense.findByPk(req.params.id);
   if (!expense) return res.status(404).json({ message: 'Not found' });
   await expense.update(normalizeExpensePayload(req.body, { partial: true }));
-  res.json({ data: expense });
+  const full = await Expense.findByPk(expense.id, { include: [ExpenseCategory, Warehouse] });
+  res.json({ data: full });
 });
 
 const remove = asyncHandler(async (req, res) => {

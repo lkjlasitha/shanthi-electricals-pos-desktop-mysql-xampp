@@ -18,7 +18,7 @@ router.post('/expenses', requirePermission('expenses.manage'), expenseController
 router.put('/expenses/:id', requirePermission('expenses.manage'), expenseController.update);
 router.delete('/expenses/:id', requirePermission('expenses.manage'), expenseController.remove);
 
-const categoryHandlers = crudFactory(ExpenseCategory, { order: [['name', 'ASC']] });
+const categoryHandlers = crudFactory(ExpenseCategory, { searchFields: ['name'], order: [['name', 'ASC']] });
 router.get('/expense-categories', categoryHandlers.list);
 router.get('/expense-categories/:id', categoryHandlers.getOne);
 router.post('/expense-categories', requirePermission('expenses.manage'), categoryHandlers.create);

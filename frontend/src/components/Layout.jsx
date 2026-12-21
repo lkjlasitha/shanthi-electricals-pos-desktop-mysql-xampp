@@ -21,25 +21,25 @@ const NAV_SECTIONS = [
     items: [
       { to: '/products', label: 'Products', icon: '🔌' },
       { to: '/barcodes', label: 'Barcode Labels', icon: '▥' },
-      { to: '/stock/transfers', label: 'Stock Transfers', icon: '🚚' },
-      { to: '/stock/adjustments', label: 'Stock Adjustments', icon: '⚖️' },
-      { to: '/purchases', label: 'Purchases', icon: '📦' },
+      { to: '/stock/transfers', label: 'Stock Transfers', icon: '🚚', permission: 'stock.manage' },
+      { to: '/stock/adjustments', label: 'Stock Adjustments', icon: '⚖️', permission: 'stock.manage' },
+      { to: '/purchases', label: 'Purchases', icon: '📦', permission: 'purchases.create' },
     ],
   },
   {
     label: 'Contacts',
     items: [
       { to: '/customers', label: 'Customers', icon: '👤' },
-      { to: '/suppliers', label: 'Suppliers', icon: '🏭' },
+      { to: '/suppliers', label: 'Suppliers', icon: '🏭', permission: 'suppliers.manage' },
     ],
   },
   {
     label: 'Setup',
     items: [
-      { to: '/masterdata/categories', label: 'Categories & Brands', icon: '🗂️' },
-      { to: '/masterdata/units', label: 'Units', icon: '📏' },
-      { to: '/warehouses', label: 'Warehouses', icon: '🏬' },
-      { to: '/expenses', label: 'Expenses', icon: '💸' },
+      { to: '/masterdata/categories', label: 'Categories & Brands', icon: '🗂️', permission: 'products.manage' },
+      { to: '/masterdata/units', label: 'Units', icon: '📏', permission: 'products.manage' },
+      { to: '/warehouses', label: 'Warehouses', icon: '🏬', permission: 'warehouses.manage' },
+      { to: '/expenses', label: 'Expenses', icon: '💸', permission: 'expenses.manage' },
       { to: '/reports', label: 'Reports', icon: '📊', permission: 'reports.view' },
       { to: '/users', label: 'Staff & Roles', icon: '🔑', permission: 'users.manage' },
       { to: '/settings', label: 'Settings', icon: '⚙️', permission: 'settings.manage' },

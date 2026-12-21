@@ -17,11 +17,14 @@ function createApp({ frontendDirectory, enableCors = false, logFormat = 'dev' } 
   });
 
   app.use('/api', routes);
+  app.use('/api', (req, res) => {
+    res.status(404).json({ message: 'API route not found.' });
+  });
 
   if (frontendDirectory) {
     app.use(express.static(frontendDirectory));
     app.get('*', (req, res, next) => {
-      if (req.path.startsWith('/api') || req.path === '/health') return next();
+      if (req.path === '/api' || req.path.startsWith('/api/') || req.path === '/health') return next();
       return res.sendFile(path.join(frontendDirectory, 'index.html'));
     });
   }

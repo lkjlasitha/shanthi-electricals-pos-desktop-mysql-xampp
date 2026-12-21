@@ -34,6 +34,7 @@ export function DialogProvider({ children }) {
 
   const confirm = useCallback((message, opts = {}) => {
     return new Promise((resolve) => {
+      if (resolverRef.current) resolverRef.current(false);
       resolverRef.current = resolve;
       setState({
         mode: 'confirm',
@@ -48,6 +49,7 @@ export function DialogProvider({ children }) {
 
   const alertDialog = useCallback((message, opts = {}) => {
     return new Promise((resolve) => {
+      if (resolverRef.current) resolverRef.current(false);
       resolverRef.current = resolve;
       setState({
         mode: 'alert',

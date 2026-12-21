@@ -26,6 +26,12 @@ import Settings from './pages/Settings.jsx';
 import Users from './pages/Users.jsx';
 import Layout from './components/Layout.jsx';
 import ProtectedRoute from './components/ProtectedRoute.jsx';
+import { useAuth } from './context/AuthContext.jsx';
+
+function HomeRedirect() {
+  const { hasPermission } = useAuth();
+  return <Navigate to={hasPermission('sales.create') ? '/pos' : '/dashboard'} replace />;
+}
 
 export default function App() {
   useEffect(() => {
@@ -65,12 +71,12 @@ export default function App() {
           </ProtectedRoute>
         }
       >
-        <Route path="/" element={<Navigate to="/pos" replace />} />
+        <Route path="/" element={<HomeRedirect />} />
         <Route path="/dashboard" element={<Dashboard />} />
         <Route path="/pos" element={<POS />} />
         <Route path="/products" element={<Products />} />
-        <Route path="/products/variants/new" element={<ProductVariants />} />
-        <Route path="/products/families/:familyId" element={<ProductVariants />} />
+        <Route path="/products/variants/new" element={<ProtectedRoute permission="products.manage"><ProductVariants /></ProtectedRoute>} />
+        <Route path="/products/families/:familyId" element={<ProtectedRoute permission="products.manage"><ProductVariants /></ProtectedRoute>} />
         <Route path="/barcodes" element={<Barcodes />} />
         <Route path="/purchases" element={<Purchases />} />
         <Route path="/sales" element={<SalesHistory />} />

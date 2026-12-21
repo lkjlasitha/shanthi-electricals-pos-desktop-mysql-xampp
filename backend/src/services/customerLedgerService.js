@@ -1,5 +1,6 @@
 const { Customer, Sale, CustomerPayment } = require('../models/associations');
 const { todayISO } = require('../utils/date');
+const HttpError = require('../utils/httpError');
 
 function asNumber(value) {
   const number = Number(value || 0);
@@ -30,22 +31,25 @@ function computeCustomerDue({ opening_balance, sales_due, account_payments, open
 // makes overpayment and multi-invoice edge cases easy to test.
 function planCustomerPayment({ amount, opening_balance_due, sales = [] }) {
   const paymentAmount = asNumber(amount);
-  if (paymentAmount <= 0) throw new Error('Payment amount must be greater than zero.');
+  if (paymentAmount <= 0) throw new HttpError(422, 'Payment amount must be greater than zero.');
 
   const openingDue = Math.max(0, asNumber(opening_balance_due));
   const invoiceRows = sales.map((sale) => ({
     sale_id: Number(sale.sale_id ?? sale.id),
-    due_amount: Math.max(0, asNumber(sale.due_amount ?? (asNumber(sale.grand_total) - asNumber(sale.paid_amount)))),
+    due_amount: Math.max(0, asNumber(sale.due_amount ?? (asNumber(sale.grand_total) - asNumber(sale.returned_amount) - asNumber(sale.paid_amount)))),
   })).filter((sale) => sale.sale_id > 0 && sale.due_amount > 0.005);
   const totalDue = openingDue + invoiceRows.reduce((sum, sale) => sum + sale.due_amount, 0);
 
-  if (paymentAmount - totalDue > 0.005) {
-    const error = new Error(`Payment of ${paymentAmount.toFixed(2)} is more than the customer balance of ${totalDue.toFixed(2)}.`);
-    error.status = 422;
-    throw error;
+  if (totalDue <= 0.005) {
+    throw new HttpError(422, 'This customer has no outstanding balance to pay.');
   }
 
-  let remaining = Math.min(paymentAmount, totalDue);
+  if (paymentAmount - totalDue > 0.005) {
+    throw new HttpError(422, `Payment of ${paymentAmount.toFixed(2)} is more than the customer balance of ${totalDue.toFixed(2)}.`);
+  }
+
+  const appliedAmount = Math.min(paymentAmount, totalDue);
+  let remaining = appliedAmount;
   const openingBalanceAmount = Math.min(openingDue, remaining);
   remaining -= openingBalanceAmount;
   const allocations = [];
@@ -58,7 +62,7 @@ function planCustomerPayment({ amount, opening_balance_due, sales = [] }) {
   }
 
   return {
-    amount: paymentAmount,
+    amount: appliedAmount,
     total_due_before: totalDue,
     opening_balance_amount: openingBalanceAmount,
     invoice_amount: allocations.reduce((sum, allocation) => sum + allocation.amount, 0),
@@ -68,10 +72,14 @@ function planCustomerPayment({ amount, opening_balance_due, sales = [] }) {
 
 // Returns every customer with their aggregated balances. Used for the
 // Customers list (badges) and the Accounts Receivable view.
-async function listCustomerBalances({ onlyOutstanding = false } = {}) {
+async function listCustomerBalances({ onlyOutstanding = false, warehouseId = null } = {}) {
+  const saleWhere = warehouseId ? { warehouse_id: Number(warehouseId) } : undefined;
   const [customers, sales, payments] = await Promise.all([
     Customer.findAll({ order: [['name', 'ASC']] }),
-    Sale.findAll({ attributes: ['id', 'customer_id', 'grand_total', 'paid_amount', 'due_date', 'date'] }),
+    Sale.findAll({
+      ...(saleWhere ? { where: saleWhere } : {}),
+      attributes: ['id', 'customer_id', 'grand_total', 'returned_amount', 'paid_amount', 'due_date', 'date'],
+    }),
     CustomerPayment.findAll({ attributes: ['id', 'customer_id', 'amount', 'opening_balance_amount', 'paid_on'] }),
   ]);
   const today = todayISO();
@@ -104,8 +112,9 @@ async function listCustomerBalances({ onlyOutstanding = false } = {}) {
 
     for (const sale of customerSales) {
       const grandTotal = asNumber(sale.grand_total);
-      const due = Math.max(0, grandTotal - asNumber(sale.paid_amount));
-      totalPurchases += grandTotal;
+      const returnedAmount = Math.min(grandTotal, asNumber(sale.returned_amount));
+      const due = Math.max(0, grandTotal - returnedAmount - asNumber(sale.paid_amount));
+      totalPurchases += Math.max(0, grandTotal - returnedAmount);
       if (sale.date && (!lastPurchaseDate || sale.date > lastPurchaseDate)) {
         lastPurchaseDate = sale.date;
       }
@@ -183,8 +192,28 @@ function summarizeReceivablesFromBalances(balances = []) {
 }
 
 // Aggregate totals for the dashboard and receivables header.
-async function getReceivablesTotals() {
-  const balances = await listCustomerBalances();
+async function getReceivablesTotals({ warehouseId = null } = {}) {
+  const balances = await listCustomerBalances({ warehouseId });
+  if (warehouseId) {
+    // Opening balances are customer-wide (not warehouse-scoped), so only sales receivables
+    // belong to a single warehouse view.
+    let salesDue = 0;
+    let overdueDue = 0;
+    let customersWithOpenSales = 0;
+    for (const row of balances) {
+      salesDue += asNumber(row.sales_due);
+      overdueDue += asNumber(row.overdue_due);
+      if (asNumber(row.sales_due) > 0.005) customersWithOpenSales += 1;
+    }
+    return {
+      outstanding_receivables: salesDue,
+      outstanding_from_sales: salesDue,
+      outstanding_from_opening_balance: 0,
+      overdue_receivables: overdueDue,
+      current_receivables: Math.max(0, salesDue - overdueDue),
+      customers_with_open_sales: customersWithOpenSales,
+    };
+  }
   return summarizeReceivablesFromBalances(balances);
 }
 

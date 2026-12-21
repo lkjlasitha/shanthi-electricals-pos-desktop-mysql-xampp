@@ -13,7 +13,7 @@ router.post('/quotations/:id/convert', requirePermission('sales.create'), ctrl.c
 router.post('/quotations/:id/status', requirePermission('sales.create'), ctrl.setQuotationStatus);
 
 router.get('/holds', ctrl.listHolds);
-router.post('/holds', ctrl.createHold);
-router.delete('/holds/:id', ctrl.deleteHold);
+router.post('/holds', requirePermission('sales.create'), ctrl.createHold);
+router.delete('/holds/:id', requirePermission('sales.create'), ctrl.deleteHold);
 
 module.exports = router;

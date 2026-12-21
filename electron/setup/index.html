@@ -50,11 +50,24 @@
       </section>
 
       <section class="panel">
-        <h2>2. Create the first POS administrator</h2>
+        <h2>2. POS administrator account</h2>
         <p class="section-help">
-          These are POS login details, not MongoDB credentials. The account is created only when the database has no POS users.
+          These are POS login details, not MongoDB credentials. Entering details below will create this administrator account (or update its password if the email already exists).
         </p>
-        <div class="form-grid two">
+        <div id="existing-users-notice" class="status-box success hidden">
+          <div class="status-dot"></div>
+          <div>
+            <strong id="existing-users-title">Existing POS accounts detected</strong>
+            <p id="existing-users-copy">You can sign in with existing POS users or create/update an administrator below.</p>
+          </div>
+        </div>
+        <div class="choice-row">
+          <label class="check-label">
+            <input id="use-existing-admin" type="checkbox" />
+            <span>Use existing POS user accounts already stored in this database (skip creating/updating an admin)</span>
+          </label>
+        </div>
+        <div id="admin-fields" class="form-grid two">
           <label>
             <span>Full name</span>
             <input id="admin-name" value="Shop Owner" autocomplete="name" />

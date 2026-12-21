@@ -1,5 +1,5 @@
 const { Op } = require('../config/db');
-const { asyncHandler } = require('./helpers');
+const { asyncHandler, escapeLike } = require('./helpers');
 const { invalidateAuthCache } = require('../middleware/auth');
 
 const AUTH_SENSITIVE_TABLES = new Set(['roles', 'warehouses', 'users']);
@@ -39,7 +39,8 @@ function crudFactory(model, options = {}) {
     const where = {};
 
     if (req.query.search && searchFields.length) {
-      where[Op.or] = searchFields.map((f) => ({ [f]: { [Op.like]: `%${req.query.search}%` } }));
+      const escaped = escapeLike(req.query.search);
+      where[Op.or] = searchFields.map((f) => ({ [f]: { [Op.like]: `%${escaped}%` } }));
     }
 
     const { rows, count } = await model.findAndCountAll({

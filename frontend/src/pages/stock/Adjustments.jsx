@@ -2,15 +2,19 @@ import React, { useEffect, useState } from 'react';
 import { StockAPI, WarehousesAPI, ProductsAPI } from '../../api/endpoints';
 import { Button, PageHeader, Modal, Card, Field, inputClass } from '../../components/ui.jsx';
 import { formatDate, todayISO } from '../../utils/format';
+import { useAuth } from '../../context/AuthContext.jsx';
 import DocumentActions from '../../components/DocumentActions.jsx';
 
 export default function Adjustments() {
+  const { hasPermission } = useAuth();
+  const canManageStock = hasPermission('stock.manage');
   const [adjustments, setAdjustments] = useState([]);
   const [warehouses, setWarehouses] = useState([]);
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [pageError, setPageError] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
-  const [error, setError] = useState('');
+  const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
 
   const [date, setDate] = useState(todayISO());
@@ -19,12 +23,35 @@ export default function Adjustments() {
   const [items, setItems] = useState([]);
   const [productToAdd, setProductToAdd] = useState('');
 
-  const load = () => { setLoading(true); StockAPI.listAdjustments().then((r) => setAdjustments(r.data.data || r.data)).catch((requestError) => setError(requestError.response?.data?.message || 'Adjustments could not be loaded.')).finally(() => setLoading(false)); };
+  const load = () => {
+    setLoading(true);
+    setPageError('');
+    StockAPI.listAdjustments()
+      .then((r) => setAdjustments(r.data.data || r.data))
+      .catch((requestError) => setPageError(requestError.response?.data?.message || 'Adjustments could not be loaded.'))
+      .finally(() => setLoading(false));
+  };
   useEffect(() => {
     load();
-    WarehousesAPI.list({ per_page: 200 }).then((r) => setWarehouses(r.data.data || r.data));
-    ProductsAPI.list({ per_page: 500 }).then((r) => setProducts(r.data.data || r.data));
+    WarehousesAPI.list({ per_page: 200 }).then((r) => {
+      const rows = r.data.data || r.data || [];
+      setWarehouses(rows);
+      const preferred = rows.find((w) => w.is_default) || rows[0];
+      if (preferred) setWarehouseId((current) => current || String(preferred.id));
+    }).catch(() => {});
+    ProductsAPI.list({ per_page: 500 }).then((r) => setProducts(r.data.data || r.data)).catch(() => {});
   }, []);
+
+  const openModal = () => {
+    setFormError('');
+    setDate(todayISO());
+    setNotes('');
+    setItems([]);
+    setProductToAdd('');
+    const preferred = warehouses.find((w) => w.is_default) || warehouses[0];
+    setWarehouseId(preferred ? String(preferred.id) : '');
+    setModalOpen(true);
+  };
 
   const addItem = () => {
     const product = products.find((p) => String(p.id) === String(productToAdd));
@@ -38,8 +65,8 @@ export default function Adjustments() {
   const submit = async (e) => {
     e.preventDefault();
     if (saving) return;
-    setError('');
-    if (!items.length) return setError('Add at least one item.');
+    setFormError('');
+    if (!items.length) return setFormError('Add at least one item.');
     setSaving(true);
     try {
       await StockAPI.createAdjustment({
@@ -47,10 +74,10 @@ export default function Adjustments() {
         items: items.map((it) => ({ product_id: it.product.id, type: it.type, quantity: it.quantity })),
       });
       setModalOpen(false);
-      setItems([]); setNotes(''); setWarehouseId('');
+      setItems([]); setNotes('');
       load();
     } catch (e2) {
-      setError(e2.response?.data?.message || 'Adjustment failed');
+      setFormError(e2.response?.data?.message || 'Adjustment failed');
     } finally {
       setSaving(false);
     }
@@ -61,8 +88,9 @@ export default function Adjustments() {
       <PageHeader
         title="Stock Adjustments"
         subtitle="Correct stock counts — damage, theft, breakage, or manual stocktake corrections."
-        actions={<Button onClick={() => setModalOpen(true)}>+ New Adjustment</Button>}
+        actions={canManageStock ? <Button onClick={openModal}>+ New Adjustment</Button> : null}
       />
+      {pageError && <div className="mb-4 text-sm text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-2">{pageError}</div>}
       <Card>
         <table className="w-full text-sm">
           <thead><tr className="border-b border-slate-200 text-left text-graphite-600">
@@ -85,9 +113,9 @@ export default function Adjustments() {
         </table>
       </Card>
 
-      <Modal open={modalOpen} onClose={() => setModalOpen(false)} title="New Stock Adjustment" width="max-w-2xl">
+      <Modal open={modalOpen} onClose={() => { if (!saving) setModalOpen(false); }} title="New Stock Adjustment" width="max-w-2xl">
         <form onSubmit={submit}>
-          {error && <div className="mb-3 text-sm text-red-600 bg-red-50 border border-red-100 rounded-md px-3 py-2">{error}</div>}
+          {formError && <div className="mb-3 text-sm text-red-600 bg-red-50 border border-red-100 rounded-md px-3 py-2">{formError}</div>}
           <div className="grid grid-cols-2 gap-3 mb-3">
             <Field label="Date"><input type="date" required className={inputClass} value={date} onChange={(e) => setDate(e.target.value)} /></Field>
             <Field label="Warehouse">

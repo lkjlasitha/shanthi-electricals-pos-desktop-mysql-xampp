@@ -60,12 +60,45 @@ function pluralize(name) {
   return `${name}s`;
 }
 
-function coerceNumberIfNumeric(value) {
-  if (typeof value === 'string' && value.trim() !== '') {
+function coerceFieldValue(value, instance) {
+  if (value === null || value === undefined) return value;
+  if (instance === 'Number' && typeof value === 'string' && value.trim() !== '') {
     const parsed = Number(value);
     if (Number.isFinite(parsed)) return parsed;
   }
+  if (instance === 'Boolean' && typeof value === 'string') {
+    const lower = value.trim().toLowerCase();
+    if (lower === 'true' || lower === '1') return true;
+    if (lower === 'false' || lower === '0') return false;
+  }
+  if (instance === 'Date' && typeof value === 'string' && value.trim() !== '') {
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime())) return parsed;
+  }
   return value;
+}
+
+function likePatternToRegex(pattern) {
+  const raw = String(pattern || '').slice(0, 300);
+  let out = '';
+  let lastWasWildcard = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === '\\' && raw[i + 1] === '%') {
+      out += '%';
+      i += 1;
+      lastWasWildcard = false;
+    } else if (ch === '%') {
+      if (!lastWasWildcard) {
+        out += '.*';
+        lastWasWildcard = true;
+      }
+    } else {
+      out += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      lastWasWildcard = false;
+    }
+  }
+  return new RegExp(`^${out}$`, 'i');
 }
 
 function convertValue(value, schema) {
@@ -78,7 +111,7 @@ function convertValue(value, schema) {
     if (key === Op.or) output.$or = item.map((sub) => convertWhere(sub, schema));
     else if (key === Op.in) output.$in = item;
     else if (key === Op.ne) output.$ne = item;
-    else if (key === Op.like) output.$regex = new RegExp(String(item).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*'), 'i');
+    else if (key === Op.like) output.$regex = likePatternToRegex(item);
     else if (key === Op.between) { output.$gte = item[0]; output.$lte = item[1]; }
     else if (key === Op.gte) output.$gte = item;
     else if (key === Op.gt) output.$gt = item;
@@ -90,19 +123,20 @@ function convertValue(value, schema) {
 }
 
 function convertWhere(where = {}, schema = null) {
+  if (!where || typeof where !== 'object') return {};
   const converted = convertValue(where, schema);
   for (const [key, value] of Object.entries(converted)) {
-    const isNumberField = schema?.path(key)?.instance === 'Number';
+    const instance = schema?.path(key)?.instance;
     if (Array.isArray(value)) {
-      converted[key] = { $in: isNumberField ? value.map(coerceNumberIfNumeric) : value };
-    } else if (isNumberField) {
+      converted[key] = { $in: instance ? value.map((v) => coerceFieldValue(v, instance)) : value };
+    } else if (instance && ['Number', 'Boolean', 'Date'].includes(instance)) {
       if (typeof value === 'string') {
-        converted[key] = coerceNumberIfNumeric(value);
-      } else if (value && typeof value === 'object') {
-        if (Array.isArray(value.$in)) value.$in = value.$in.map(coerceNumberIfNumeric);
+        converted[key] = coerceFieldValue(value, instance);
+      } else if (value && typeof value === 'object' && !(value instanceof Date) && !(value instanceof RegExp)) {
+        if (Array.isArray(value.$in)) value.$in = value.$in.map((v) => coerceFieldValue(v, instance));
         for (const opKey of ['$eq', '$ne', '$gt', '$gte', '$lt', '$lte']) {
           if (Object.prototype.hasOwnProperty.call(value, opKey)) {
-            value[opKey] = coerceNumberIfNumeric(value[opKey]);
+            value[opKey] = coerceFieldValue(value[opKey], instance);
           }
         }
       }
@@ -268,11 +302,15 @@ function installDocumentCompatibility(schema) {
     }
     for (const { source, association } of referencing) {
       const inverse = model.associations.find((item) => item.kind === 'hasMany' && item.target === source && item.foreignKey === association.foreignKey);
-      const rows = await source.findAll({ where: { [association.foreignKey]: this.id }, transaction });
-      if (!rows.length) continue;
-      if (String(inverse?.onDelete || association.onDelete || '').toUpperCase() !== 'CASCADE') {
-        throw new MongoReferenceConstraintError('This record is already used elsewhere and cannot be deleted.', association.foreignKey);
+      const isCascade = String(inverse?.onDelete || association.onDelete || '').toUpperCase() === 'CASCADE';
+      if (!isCascade) {
+        const exists = await source.findOne({ where: { [association.foreignKey]: this.id }, attributes: ['id'], transaction });
+        if (exists) {
+          throw new MongoReferenceConstraintError('This record is already used elsewhere and cannot be deleted.', association.foreignKey);
+        }
+        continue;
       }
+      const rows = await source.findAll({ where: { [association.foreignKey]: this.id }, transaction });
       for (const row of rows) await row.destroy({ transaction });
     }
     return this.deleteOne({ session: transaction.session });
@@ -311,8 +349,10 @@ class MongoDatabase {
     }
     schema.pre('save', async function assignNumericId() {
       if (this.id != null) return;
-      const session = this.$session();
-      const counter = await Counter.findByIdAndUpdate(options.tableName, { $inc: { value: 1 } }, { new: true, upsert: true, ...(session ? { session } : {}) });
+      // Allocate monotonic numeric IDs outside the multi-document transaction session
+      // (like SQL sequences/AUTO_INCREMENT) so concurrent checkouts do not contend
+      // on the same _counters document with MongoDB WriteConflict (112).
+      const counter = await Counter.findByIdAndUpdate(options.tableName, { $inc: { value: 1 } }, { new: true, upsert: true });
       this.id = counter.value;
     });
     schema.pre('save', async function validateReferences() {
@@ -372,7 +412,11 @@ class MongoDatabase {
         const group = { _id: Object.fromEntries(groupFields.map((field) => [field, `$${field}`])) };
         for (const [expression, alias] of aggregateAttrs) {
           const field = expression.value?.__col || expression.value;
-          group[alias] = expression.__fn === 'COUNT' ? { $sum: 1 } : { $sum: { $ifNull: [`$${field}`, 0] } };
+          if (expression.__fn === 'COUNT') group[alias] = { $sum: 1 };
+          else if (expression.__fn === 'AVG') group[alias] = { $avg: `$${field}` };
+          else if (expression.__fn === 'MIN') group[alias] = { $min: `$${field}` };
+          else if (expression.__fn === 'MAX') group[alias] = { $max: `$${field}` };
+          else group[alias] = { $sum: { $ifNull: [`$${field}`, 0] } };
         }
         pipeline.push({ $group: group }, { $project: { _id: 0, ...Object.fromEntries(groupFields.map((field) => [field, `$_id.${field}`])), ...Object.fromEntries(aggregateAttrs.map(([, alias]) => [alias, 1])) } });
         if (queryOptions.order) {
@@ -414,7 +458,11 @@ class MongoDatabase {
       return queryOptions.raw ? docs.map((doc) => doc.toJSON()) : docs;
     };
     Model.findOne = async (queryOptions = {}) => (await Model.findAll({ ...queryOptions, limit: 1 }))[0] || null;
-    Model.findByPk = (id, queryOptions = {}) => Model.findOne({ ...queryOptions, where: { ...(queryOptions.where || {}), id: Number(id) } });
+    Model.findByPk = (id, queryOptions = {}) => {
+      const numericId = Number(id);
+      if (!Number.isSafeInteger(numericId) || numericId <= 0) return Promise.resolve(null);
+      return Model.findOne({ ...queryOptions, where: { ...(queryOptions.where || {}), id: numericId } });
+    };
     Model.findAndCountAll = async (queryOptions = {}) => {
       if (queryOptions.transaction?.session) {
         return {
@@ -468,13 +516,27 @@ class MongoDatabase {
       const filter = queryOptions.where || { [uniqueKey]: values[uniqueKey] };
       const existing = await Model.findOne({ where: filter, transaction: queryOptions.transaction });
       if (existing) { await existing.update(values, queryOptions); return [existing, false]; }
-      return [await Model.create({ ...filter, ...values }, queryOptions), true];
+      try {
+        return [await Model.create({ ...filter, ...values }, queryOptions), true];
+      } catch (error) {
+        if (error.code === 11000 && !queryOptions.transaction?.session) {
+          const raced = await Model.findOne({ where: filter });
+          if (raced) { await raced.update(values, queryOptions); return [raced, false]; }
+        }
+        throw error;
+      }
     };
     Model.findOrCreate = async ({ where = {}, defaults = {}, transaction } = {}) => {
       const existing = await Model.findOne({ where, transaction });
       if (existing) return [existing, false];
       try { return [await Model.create({ ...where, ...defaults }, { transaction }), true]; }
-      catch (error) { if (error.code === 11000) return [await Model.findOne({ where, transaction }), false]; throw error; }
+      catch (error) {
+        if (error.code === 11000 && !transaction?.session) {
+          const raced = await Model.findOne({ where });
+          if (raced) return [raced, false];
+        }
+        throw error;
+      }
     };
     this.models[name] = Model;
     this.modelManager.models.push(Model);
@@ -508,8 +570,9 @@ class MongoDatabase {
     }
   }
   async sync() { await Promise.all(Object.values(this.models).map((model) => model.createIndexes())); }
-  async resetCounter(collection, value, session) {
-    await Counter.findByIdAndUpdate(collection, { $max: { value: Number(value || 0) } }, { upsert: true, ...(session ? { session } : {}) });
+  async resetCounter(collection, value, session, { exact = false } = {}) {
+    const update = exact ? { $set: { value: Number(value || 0) } } : { $max: { value: Number(value || 0) } };
+    await Counter.findByIdAndUpdate(collection, update, { upsert: true, ...(session ? { session } : {}) });
   }
   async nextNumericId(collection, session) {
     const counter = await Counter.findByIdAndUpdate(

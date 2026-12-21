@@ -77,6 +77,7 @@ function purchaseWhere(query = {}) {
   if (String(query.overdue || '') === 'true') {
     where.payment_status = { [Op.ne]: 'paid' };
     where.due_date = { [Op.lt]: todayISO() };
+    if (!where.status) where.status = { [Op.ne]: 'cancelled' };
   }
 
   const search = String(query.search || '').trim();
@@ -144,14 +145,19 @@ const create = asyncHandler(async (req, res) => {
 
     if (supplierInvoiceNumber) {
       const duplicate = await Purchase.findOne({
-        where: { supplier_id: supplierId, supplier_invoice_number: supplierInvoiceNumber },
+        where: { supplier_id: supplierId, supplier_invoice_number: supplierInvoiceNumber, status: { [Op.ne]: 'cancelled' } },
         transaction,
         lock: transaction.LOCK.UPDATE,
       });
       if (duplicate) throw new HttpError(409, `Supplier invoice ${supplierInvoiceNumber} has already been recorded.`);
     }
 
-    const rawProductIds = body.items.map((item, index) => positiveInteger(item.product_id, `Product for item ${index + 1}`));
+    const rawProductIds = body.items.map((item, index) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        throw new HttpError(422, `Item ${index + 1} must be a valid object.`);
+      }
+      return positiveInteger(item.product_id, `Product for item ${index + 1}`);
+    });
     const productIds = [...new Set(rawProductIds)];
     if (productIds.length !== rawProductIds.length) {
       throw new HttpError(422, 'Add each product only once to a supplier bill.');
@@ -195,7 +201,7 @@ const create = asyncHandler(async (req, res) => {
       return {
         product_id: productId,
         product_cost: cost,
-        net_unit_cost: cost - discountAmount / quantity + taxAmount / quantity,
+        net_unit_cost: cost - discountAmount / quantity + (taxType === 'exclusive' ? taxAmount / quantity : 0),
         tax_type: taxType,
         tax_value: taxValue,
         tax_amount: taxAmount,

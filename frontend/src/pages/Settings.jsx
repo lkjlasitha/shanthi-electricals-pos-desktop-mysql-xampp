@@ -38,6 +38,7 @@ function readFileAsDataUri(file) {
 export default function Settings() {
   const { confirm } = useDialog();
   const [values, setValues] = useState({});
+  const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -53,7 +54,9 @@ export default function Settings() {
   const logoFileRef = useRef(null);
 
   useEffect(() => {
-    SettingsAPI.getAll().then((r) => setValues(r.data.data));
+    SettingsAPI.getAll()
+      .then((r) => setValues(r.data.data))
+      .catch((requestError) => setError(requestError.response?.data?.message || 'Settings could not be loaded.'));
     if (window.shanthiDesktop) {
       Promise.all([window.shanthiDesktop.getInfo(), window.shanthiDesktop.getPrinters()])
         .then(([info, printerRows]) => {
@@ -66,8 +69,10 @@ export default function Settings() {
 
   const submit = async (e) => {
     e.preventDefault();
+    if (saving) return;
     setError('');
     setMessage('');
+    setSaving(true);
     try {
       await SettingsAPI.updateMany(values);
       await getDocumentSettings({ refresh: true });
@@ -75,6 +80,8 @@ export default function Settings() {
       setTimeout(() => setSaved(false), 2000);
     } catch (requestError) {
       setError(requestError.response?.data?.message || 'Settings could not be saved.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -87,7 +94,17 @@ export default function Settings() {
       const filename = saveResponseBlob(response, `shanthi-electricals-full-backup-${todayISO()}.xlsx`);
       setMessage(`Full backup downloaded: ${filename}`);
     } catch (requestError) {
-      setError(requestError.response?.data?.message || 'Could not create the backup.');
+      const blob = requestError.response?.data;
+      if (blob instanceof Blob) {
+        try {
+          const parsed = JSON.parse(await blob.text());
+          setError(parsed.message || 'Could not create the backup.');
+        } catch {
+          setError('Could not create the backup.');
+        }
+      } else {
+        setError(requestError.response?.data?.message || 'Could not create the backup.');
+      }
     } finally {
       setBackupBusy(false);
     }
@@ -222,7 +239,7 @@ export default function Settings() {
                 )}
               </Field>
             ))}
-            <Button type="submit">Save Settings</Button>
+            <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save Settings'}</Button>
           </form>
         </Card>
 
@@ -234,7 +251,11 @@ export default function Settings() {
                 Version {desktopInfo.version}. Database: MongoDB ({desktopInfo.database?.host || 'configured server'}/{desktopInfo.database?.database || 'electro_pos'})
               </p>
               <Field label="Thermal receipt printer" hint="Choose the exact Windows printer name. Normal A4 printing always shows the print dialog.">
-                <select className={inputClass} value={receiptPrinter} onChange={(event) => setReceiptPrinter(event.target.value)}>
+                <select className={inputClass} value={receiptPrinter} onChange={(event) => {
+                  const next = event.target.value;
+                  setReceiptPrinter(next);
+                  if (!next) setSilentReceipt(false);
+                }}>
                   <option value="">Use the Windows default printer</option>
                   {printers.map((printer) => (
                     <option key={printer.name} value={printer.name}>{printer.displayName || printer.name}</option>

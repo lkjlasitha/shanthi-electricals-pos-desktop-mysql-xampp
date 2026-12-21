@@ -1,6 +1,12 @@
 export function filenameFromDisposition(disposition, fallback = 'download') {
   const match = String(disposition || '').match(/filename\*?=(?:UTF-8''|\")?([^\";]+)/i);
-  return match ? decodeURIComponent(match[1].replace(/^"|"$/g, '')) : fallback;
+  if (!match) return fallback;
+  const raw = match[1].replace(/^"|"$/g, '');
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw || fallback;
+  }
 }
 
 export function saveBlob(blob, filename) {

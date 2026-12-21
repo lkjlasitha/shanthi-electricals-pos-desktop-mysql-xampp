@@ -27,8 +27,8 @@ async function repairMissingNumericIds(model) {
 }
 
 async function migrateSingleModel(model, { verbose = false } = {}) {
-  await model.createIndexes();
   const repaired = await repairMissingNumericIds(model);
+  await model.createIndexes();
   if (repaired > 0) {
     const latest = await model.collection.findOne(
       { id: { $type: 'number' } },

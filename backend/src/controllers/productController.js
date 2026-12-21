@@ -508,7 +508,7 @@ const convertProductToFamily = asyncHandler(async (req, res) => {
   const productId = requiredPositiveInteger(req.params.id, 'Product');
   const familyId = await sequelize.transaction(async (transaction) => {
     const product = await Product.findByPk(productId, { transaction, lock: transaction.LOCK.UPDATE });
-    if (!product) throw new HttpError(404, 'Product not found.');
+    if (!product || product.is_active === false) throw new HttpError(404, 'Product not found.');
     if (product.main_product_id) throw new HttpError(422, 'This product already belongs to a product family.');
 
     const familyName = cleanFamilyText(req.body?.name || product.name, 'Product family name', { required: true });
@@ -581,7 +581,7 @@ const convertProductToFamily = asyncHandler(async (req, res) => {
 const update = asyncHandler(async (req, res) => {
   const result = await sequelize.transaction(async (transaction) => {
     const product = await Product.findByPk(req.params.id, { transaction, lock: transaction.LOCK.UPDATE });
-    if (!product) throw new HttpError(404, 'Product not found');
+    if (!product || product.is_active === false) throw new HttpError(404, 'Product not found');
 
     const {
       initial_stock: _ignoredInitialStock,
@@ -631,7 +631,7 @@ const update = asyncHandler(async (req, res) => {
 const adjustPrices = asyncHandler(async (req, res) => {
   const result = await sequelize.transaction(async (transaction) => {
     const product = await Product.findByPk(req.params.id, { transaction, lock: transaction.LOCK.UPDATE });
-    if (!product) throw new HttpError(404, 'Product not found');
+    if (!product || product.is_active === false) throw new HttpError(404, 'Product not found');
 
     const reason = String(req.body?.reason || '').trim();
     if (!reason) throw new HttpError(422, 'Please enter a reason for the price adjustment.');
@@ -686,7 +686,7 @@ const setStock = asyncHandler(async (req, res) => {
   const result = await sequelize.transaction(async (transaction) => {
     const product = await Product.findByPk(productId, { transaction, lock: transaction.LOCK.UPDATE });
     const warehouse = await Warehouse.findByPk(warehouseId, { transaction });
-    if (!product) throw new HttpError(404, 'Product not found');
+    if (!product || product.is_active === false) throw new HttpError(404, 'Product not found');
     if (!warehouse) throw new HttpError(422, 'The selected warehouse no longer exists.');
 
     await reconcileProductStock({

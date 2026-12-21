@@ -2,7 +2,7 @@ const {
   Customer, Sale, SaleItem, SalesPayment, Warehouse, Product, CustomerPayment, Quotation, QuotationItem, POSRegister, sequelize,
 } = require('../models/associations');
 const { asyncHandler } = require('../utils/helpers');
-const { todayISO, daysBetweenISO } = require('../utils/date');
+const { todayISO, daysBetweenISO, cleanISODate } = require('../utils/date');
 const HttpError = require('../utils/httpError');
 const {
   listCustomerBalances, computeCustomerDue, summarizeReceivablesFromBalances, planCustomerPayment,
@@ -72,10 +72,12 @@ const profile = asyncHandler(async (req, res) => {
   const today = todayISO();
   const salesWithBalances = sales.map((sale) => {
     const row = sale.toJSON();
-    const dueAmount = Math.max(0, Number(row.grand_total || 0) - Number(row.paid_amount || 0));
+    const returnedAmount = Math.min(Number(row.grand_total || 0), Number(row.returned_amount || 0));
+    const dueAmount = Math.max(0, Number(row.grand_total || 0) - returnedAmount - Number(row.paid_amount || 0));
     const isOverdue = dueAmount > 0.005 && Boolean(row.due_date) && row.due_date < today;
     return {
       ...row,
+      returned_amount: returnedAmount,
       due_amount: dueAmount,
       is_overdue: isOverdue,
       days_overdue: isOverdue ? daysBetweenISO(row.due_date, today) : 0,
@@ -104,7 +106,7 @@ const profile = asyncHandler(async (req, res) => {
       quotations,
       account_payments: accountPayments,
       summary: {
-        total_purchases: salesWithBalances.reduce((sum, sale) => sum + Number(sale.grand_total), 0),
+        total_purchases: salesWithBalances.reduce((sum, sale) => sum + Math.max(0, Number(sale.grand_total || 0) - Number(sale.returned_amount || 0)), 0),
         total_paid: salesWithBalances.reduce((sum, sale) => sum + Number(sale.paid_amount || 0), 0) + openingPaymentsTotal,
         invoice_count: salesWithBalances.length,
         unpaid_invoice_count: unpaidSales.length,
@@ -112,7 +114,7 @@ const profile = asyncHandler(async (req, res) => {
         overdue_due: overdueDue,
         current_due: Math.max(0, due.total_due - overdueDue),
         next_due_date: unpaidSales.map((sale) => sale.due_date).filter(Boolean).sort()[0] || null,
-        last_purchase_date: salesWithBalances[0]?.date || null,
+        last_purchase_date: salesWithBalances.map((sale) => sale.date).filter(Boolean).sort().reverse()[0] || null,
         last_payment_date: paymentDates[0] || null,
         ...due,
         over_credit_limit: Number(customer.credit_limit || 0) > 0 && due.total_due > Number(customer.credit_limit),
@@ -130,6 +132,8 @@ const addAccountPayment = asyncHandler(async (req, res) => {
   if (!Number.isFinite(amount) || amount <= 0) throw new HttpError(422, 'Enter a valid payment amount greater than zero.');
   const method = String(body.paying_method || 'cash');
   if (!PAYMENT_METHODS.has(method)) throw new HttpError(422, 'Select a valid payment method.');
+
+  const paidOn = cleanISODate(body.paid_on || todayISO(), 'Payment date', { required: true });
 
   const paymentId = await sequelize.transaction(async (transaction) => {
     const customer = await Customer.findByPk(req.params.id, { transaction, lock: transaction.LOCK.UPDATE });
@@ -156,7 +160,7 @@ const addAccountPayment = asyncHandler(async (req, res) => {
       opening_balance_due: Math.max(0, Number(customer.opening_balance || 0) - openingPaid),
       sales: openSales.map((sale) => ({
         id: sale.id,
-        due_amount: Math.max(0, Number(sale.grand_total || 0) - Number(sale.paid_amount || 0)),
+        due_amount: Math.max(0, Number(sale.grand_total || 0) - Number(sale.returned_amount || 0) - Number(sale.paid_amount || 0)),
       })),
     });
     const activeRegister = req.user ? await POSRegister.findOne({
@@ -166,12 +170,12 @@ const addAccountPayment = asyncHandler(async (req, res) => {
     const payment = await CustomerPayment.create({
       customer_id: customer.id,
       pos_register_id: activeRegister?.id || null,
-      amount,
+      amount: plan.amount,
       paying_method: method,
       opening_balance_amount: plan.opening_balance_amount,
       reference: String(body.reference || '').trim() || null,
       note: String(body.note || '').trim() || null,
-      paid_on: body.paid_on || todayISO(),
+      paid_on: paidOn,
       created_by: req.user ? req.user.id : null,
     }, { transaction });
 
@@ -187,11 +191,12 @@ const addAccountPayment = asyncHandler(async (req, res) => {
         received_amount: allocation.amount,
         reference: String(body.reference || '').trim() || null,
         note: `Allocated from customer account payment #${payment.id}`,
-        paid_on: body.paid_on || todayISO(),
+        paid_on: paidOn,
       }, { transaction });
 
-      sale.paid_amount = Math.min(Number(sale.grand_total), Number(sale.paid_amount || 0) + allocation.amount);
-      sale.payment_status = sale.paid_amount >= Number(sale.grand_total) - 0.005 ? 'paid' : 'partial';
+      const netSaleTotal = Math.max(0, Number(sale.grand_total || 0) - Number(sale.returned_amount || 0));
+      sale.paid_amount = Math.min(netSaleTotal, Number(sale.paid_amount || 0) + allocation.amount);
+      sale.payment_status = sale.paid_amount >= netSaleTotal - 0.005 ? 'paid' : 'partial';
       await sale.save({ session: transaction.session });
     }
 

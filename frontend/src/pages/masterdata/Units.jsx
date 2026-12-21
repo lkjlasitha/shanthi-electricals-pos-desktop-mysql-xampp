@@ -7,9 +7,10 @@ export default function Units() {
   const { hasPermission } = useAuth();
   const [baseUnits, setBaseUnits] = useState([]);
 
-  useEffect(() => {
-    BaseUnitsAPI.list({ per_page: 100 }).then((res) => setBaseUnits(res.data.data || res.data));
-  }, []);
+  const loadBaseUnits = () => {
+    BaseUnitsAPI.list({ per_page: 200 }).then((res) => setBaseUnits(res.data.data || res.data)).catch(() => {});
+  };
+  useEffect(() => { loadBaseUnits(); }, []);
 
   return (
     <div className="space-y-10">
@@ -19,6 +20,7 @@ export default function Units() {
         api={BaseUnitsAPI}
         hasPermission={hasPermission}
         permission="products.manage"
+        onChanged={loadBaseUnits}
         columns={[{ key: 'name', label: 'Name' }]}
         fields={[{ name: 'name', label: 'Base unit name', required: true }]}
       />
@@ -30,7 +32,7 @@ export default function Units() {
         permission="products.manage"
         columns={[
           { key: 'name', label: 'Name' },
-          { key: 'base_unit_id', label: 'Base unit', render: (r) => baseUnits.find((b) => b.id === r.base_unit_id)?.name || r.base_unit_id },
+          { key: 'base_unit_id', label: 'Base unit', render: (r) => r.BaseUnit?.name || baseUnits.find((b) => b.id === r.base_unit_id)?.name || r.base_unit_id },
           { key: 'operator', label: 'Operator' },
           { key: 'operation_value', label: 'Factor' },
         ]}
@@ -39,7 +41,7 @@ export default function Units() {
           { name: 'short_name', label: 'Short name' },
           { name: 'base_unit_id', label: 'Base unit', type: 'select', required: true, options: baseUnits.map((b) => ({ value: b.id, label: b.name })) },
           { name: 'operator', label: 'Operator', type: 'select', required: true, options: [{ value: '*', label: 'Multiply (×)' }, { value: '/', label: 'Divide (÷)' }] },
-          { name: 'operation_value', label: 'Conversion factor', type: 'number', required: true },
+          { name: 'operation_value', label: 'Conversion factor', type: 'number', min: 0.0001, required: true },
         ]}
       />
     </div>

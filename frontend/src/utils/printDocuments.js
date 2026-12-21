@@ -136,7 +136,7 @@ function transactionHtml(type, record, settings = {}, receipt = false) {
   }).join('');
 
   const paid = Number(record.paid_amount ?? record.received_amount ?? 0);
-  const returned = type === 'purchase' ? Number(record.returned_amount || 0) : 0;
+  const returned = (type === 'purchase' || type === 'sale') ? Number(record.returned_amount || 0) : 0;
   const balance = Math.max(Number(record.grand_total || 0) - returned - paid, 0);
   const supplierCredit = type === 'purchase' ? Math.max(0, paid - (Number(record.grand_total || 0) - returned)) : 0;
   const totals = type === 'adjustment' ? '' : `<table class="totals">
@@ -144,7 +144,7 @@ function transactionHtml(type, record, settings = {}, receipt = false) {
     <tr><td>Discount</td><td class="number">${escapeHtml(money(record.discount, settings))}</td></tr>
     <tr><td>Shipping</td><td class="number">${escapeHtml(money(record.shipping, settings))}</td></tr>
     <tr class="grand"><td>Grand total</td><td class="number">${escapeHtml(money(record.grand_total, settings))}</td></tr>
-    ${type === 'purchase' && returned > 0.005 ? `<tr><td>Supplier return credits</td><td class="number">-${escapeHtml(money(returned, settings))}</td></tr>` : ''}
+    ${(type === 'purchase' || type === 'sale') && returned > 0.005 ? `<tr><td>${type === 'purchase' ? 'Supplier return credits' : 'Return credits'}</td><td class="number">-${escapeHtml(money(returned, settings))}</td></tr>` : ''}
     ${(type === 'sale' || type === 'purchase') ? `<tr><td>Paid</td><td class="number">${escapeHtml(money(paid, settings))}</td></tr>${balance > 0.005 ? `<tr><td><strong>Balance due</strong></td><td class="number"><strong>${escapeHtml(money(balance, settings))}</strong></td></tr>` : ''}${supplierCredit > 0.005 ? `<tr><td><strong>Supplier credit / refund</strong></td><td class="number"><strong>${escapeHtml(money(supplierCredit, settings))}</strong></td></tr>` : ''}` : ''}
   </table>`;
 
@@ -184,10 +184,11 @@ function transactionHtml(type, record, settings = {}, receipt = false) {
 function receiptHtml(record, settings = {}) {
   const items = record.items || [];
   const paid = Number(record.paid_amount || 0);
-  const received = Number(record.received_amount || paid);
+  const returned = Number(record.returned_amount || 0);
+  const received = Number(record.received_amount ?? paid);
   const total = Number(record.grand_total || 0);
-  const balance = Math.max(total - paid, 0);
-  const change = Math.max(received - total, 0);
+  const balance = Math.max(total - returned - paid, 0);
+  const change = Math.max(received - paid, 0);
   const line = (label, value, strong = false) => `<div class="receipt-total${strong ? ' strong' : ''}"><span>${escapeHtml(label)}</span><span>${escapeHtml(money(value, settings))}</span></div>`;
   const itemRows = items.map((item) => {
     const product = item.Product || {};
@@ -197,7 +198,7 @@ function receiptHtml(record, settings = {}) {
     return `<div class="receipt-item">
       <div class="receipt-item-name">${escapeHtml(itemName)}</div>
       ${itemCode ? `<div class="receipt-code">${escapeHtml(itemCode)}</div>` : ''}
-      <div class="receipt-item-line"><span>${escapeHtml(unitQuantityLabel(item))} × ${escapeHtml(money(item.product_price, settings))}</span><strong>${escapeHtml(money(item.sub_total, settings))}</strong></div>
+      <div class="receipt-item-line"><span>${escapeHtml(unitQuantityLabel(item))} × ${escapeHtml(money(item.product_price, settings))}${escapeHtml(unitPriceSuffix(item, 'sale'))}</span><strong>${escapeHtml(money(item.sub_total, settings))}</strong></div>
       ${discount > 0 ? `<div class="receipt-item-line"><span>Item discount</span><span>-${escapeHtml(money(discount, settings))}</span></div>` : ''}
     </div>`;
   }).join('');
@@ -246,6 +247,7 @@ function receiptHtml(record, settings = {}) {
     ${line('Discount', record.discount)}
     ${Number(record.shipping || 0) ? line('Shipping', record.shipping) : ''}
     ${line('TOTAL', total, true)}
+    ${returned > 0.005 ? line('Return credit', -returned) : ''}
     ${line('Paid', paid)}
     ${balance > 0.005 ? line('Balance', balance, true) : ''}
     ${change > 0.005 ? line('Change', change) : ''}

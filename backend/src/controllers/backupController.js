@@ -21,13 +21,8 @@ const importBackup = asyncHandler(async (req, res) => {
   if (req.body.confirm !== 'RESTORE') {
     return res.status(422).json({ message: 'Restore confirmation is required. Type RESTORE before importing.' });
   }
-  let result;
-  try {
-    result = await restoreBackup(req.file.buffer);
-    invalidateAuthCache();
-  } catch (error) {
-    throw new HttpError(422, error.message || 'The backup could not be restored.');
-  }
+  const result = await restoreBackup(req.file.buffer);
+  invalidateAuthCache();
   res.json({
     message: 'Backup restored successfully. Sign in again if your user account changed.',
     data: {

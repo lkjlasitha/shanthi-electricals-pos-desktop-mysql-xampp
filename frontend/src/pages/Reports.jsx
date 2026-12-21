@@ -27,7 +27,9 @@ export default function Reports() {
       .then((stockResponse) => {
         if (active) setStock(stockResponse.data || { data: [], totals: {} });
       })
-      .catch(() => {});
+      .catch((requestError) => {
+        if (active) setError(requestError.response?.data?.message || 'Could not load stock valuation.');
+      });
     return () => { active = false; };
   }, []);
 
@@ -59,7 +61,10 @@ export default function Reports() {
 
   const current = useMemo(() => {
     if (tab === 'Sales') {
-      const rows = sales.map((row) => ({ ...row, balance: Number(row.total_sales || 0) - Number(row.total_paid || 0) }));
+      const rows = sales.map((row) => ({
+        ...row,
+        balance: row.balance ?? Math.max(0, Number(row.total_sales || 0) - Number(row.total_returns || 0) - Number(row.total_paid || 0)),
+      }));
       return {
         type: 'sales',
         title: 'Sales Report',
@@ -144,7 +149,7 @@ export default function Reports() {
         rows: current.rows,
         totals: current.totals,
         settings,
-        range: current.type === 'stock' ? `As at ${toDate}` : `${fromDate} to ${toDate}`,
+        range: current.type === 'stock' ? `As at ${todayISO()}` : `${fromDate} to ${toDate}`,
       });
     } catch (requestError) {
       setError(requestError.message || 'Could not open the print view.');

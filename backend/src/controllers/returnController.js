@@ -8,8 +8,17 @@ const { asyncHandler, generateReferenceCode } = require('../utils/helpers');
 const { adjustStock } = require('../utils/stockService');
 const HttpError = require('../utils/httpError');
 const { positiveInteger, normalizeRequestedItems, prepareReturnItems } = require('../utils/returnPayload');
-const { todayISO } = require('../utils/date');
+const { todayISO, cleanISODate } = require('../utils/date');
 const { computePurchaseBalance } = require('../utils/purchasePipeline');
+
+function effectiveOrderFactor(doc, rawItemsTotal) {
+  const base = Number(rawItemsTotal || 0);
+  if (base <= 0) return 1;
+  const orderDiscount = Number(doc?.discount || 0);
+  const orderTax = Number(doc?.tax_amount || 0);
+  if (Math.abs(orderDiscount) < 0.0001 && Math.abs(orderTax) < 0.0001) return 1;
+  return Math.max(0, (base - orderDiscount + orderTax) / base);
+}
 
 function aggregateSourceItems(items, valueField) {
   const rows = new Map();
@@ -62,12 +71,16 @@ async function buildSaleReturnable(saleId, transaction) {
   });
   if (!items.length) throw new HttpError(422, 'This sale has no stocked items that can be returned.');
   const source = aggregateSourceItems(items, 'product_price');
+  const allSaleItems = await SaleItem.findAll({ where: { sale_id: sale.id }, attributes: ['sub_total'], transaction });
+  const totalItemsSubTotal = allSaleItems.reduce((sum, row) => sum + Number(row.sub_total || 0), 0);
+  const orderFactor = effectiveOrderFactor(sale, totalItemsSubTotal);
   const alreadyReturned = await returnedQuantities('sale', sale.id, transaction);
 
   const returnableItems = [...source.values()].map((item) => {
     const returned = alreadyReturned.get(item.product_id) || 0;
     const returnable = Math.max(0, item.document_quantity - returned);
-    const unitPrice = item.document_quantity > 0 ? item.document_total / item.document_quantity : 0;
+    const rawUnitPrice = item.document_quantity > 0 ? item.document_total / item.document_quantity : 0;
+    const unitPrice = rawUnitPrice * orderFactor;
     return {
       product_id: item.product_id,
       product_name: item.Product?.name || `Product ${item.product_id}`,
@@ -119,12 +132,15 @@ async function buildPurchaseReturnable(purchaseId, transaction) {
     });
   if (!receivedItems.length) throw new HttpError(422, 'This purchase has no received stock that can be returned.');
   const source = aggregateSourceItems(receivedItems, 'product_cost');
+  const totalPurchaseItemsSubTotal = items.reduce((sum, row) => sum + Number(row.sub_total || 0), 0);
+  const orderFactor = effectiveOrderFactor(purchase, totalPurchaseItemsSubTotal);
   const alreadyReturned = await returnedQuantities('purchase', purchase.id, transaction);
 
   const returnableItems = [...source.values()].map((item) => {
     const returned = alreadyReturned.get(item.product_id) || 0;
     const returnable = Math.max(0, item.document_quantity - returned);
-    const unitCost = item.document_quantity > 0 ? item.document_total / item.document_quantity : 0;
+    const rawUnitCost = item.document_quantity > 0 ? item.document_total / item.document_quantity : 0;
+    const unitCost = rawUnitCost * orderFactor;
     return {
       product_id: item.product_id,
       product_name: item.Product?.name || `Product ${item.product_id}`,
@@ -145,7 +161,7 @@ async function buildPurchaseReturnable(purchaseId, transaction) {
 const saleReturnInclude = [Customer, Warehouse, Sale, { model: SaleReturnItem, as: 'items', include: [Product] }];
 
 const listSaleReturns = asyncHandler(async (req, res) => {
-  const where = req.query.warehouse_id ? { warehouse_id: Number(req.query.warehouse_id) } : {};
+  const where = req.query.warehouse_id ? { warehouse_id: positiveInteger(req.query.warehouse_id, 'Warehouse') } : {};
   const returns = await SaleReturn.findAll({ where, include: saleReturnInclude, order: [['id', 'DESC']] });
   res.json({ data: returns });
 });
@@ -159,6 +175,7 @@ const saleReturnable = asyncHandler(async (req, res) => {
 const createSaleReturn = asyncHandler(async (req, res) => {
   const saleId = positiveInteger(req.body?.sale_id, 'Sale');
   const requested = normalizeRequestedItems(req.body?.items);
+  const returnDate = cleanISODate(req.body?.date || todayISO(), 'Return date', { required: true });
 
   const result = await sequelize.transaction(async (transaction) => {
     const returnable = await buildSaleReturnable(saleId, transaction);
@@ -167,7 +184,7 @@ const createSaleReturn = asyncHandler(async (req, res) => {
     const grandTotal = preparedItems.reduce((sum, item) => sum + item.sub_total, 0);
     const saleReturn = await SaleReturn.create({
       sale_id: returnable.source.id,
-      date: req.body?.date || todayISO(),
+      date: returnDate,
       customer_id: returnable.source.customer_id,
       warehouse_id: returnable.source.warehouse_id,
       grand_total: grandTotal,
@@ -193,11 +210,21 @@ const createSaleReturn = asyncHandler(async (req, res) => {
       });
     }
 
+    // Credit the return against the sale invoice so customer receivables and
+    // invoice payment status stay accurate when returned goods reduce balance due.
+    const sale = returnable.source;
+    const remainingSaleValue = Math.max(0, Number(sale.grand_total || 0) - Number(sale.returned_amount || 0));
+    sale.returned_amount = Number(sale.returned_amount || 0) + Math.min(grandTotal, remainingSaleValue);
+    const netSaleTotal = Math.max(0, Number(sale.grand_total || 0) - Number(sale.returned_amount || 0));
+    const paidAmount = Number(sale.paid_amount || 0);
+    sale.payment_status = paidAmount >= netSaleTotal - 0.005 ? 'paid' : paidAmount > 0 ? 'partial' : 'unpaid';
+    await sale.save({ session: transaction.session });
+
     return saleReturn;
   });
 
   const full = await SaleReturn.findByPk(result.id, { include: saleReturnInclude });
-  res.status(201).json({ data: full, message: 'Sale return created and stock restored.' });
+  res.status(201).json({ data: full, message: 'Sale return created, stock restored, and invoice balance updated.' });
 });
 
 /* ---------------- Purchase Returns (shop sends stock back to supplier) ---------------- */
@@ -205,7 +232,7 @@ const createSaleReturn = asyncHandler(async (req, res) => {
 const purchaseReturnInclude = [Supplier, Warehouse, Purchase, { model: PurchaseReturnItem, as: 'items', include: [Product] }];
 
 const listPurchaseReturns = asyncHandler(async (req, res) => {
-  const where = req.query.warehouse_id ? { warehouse_id: Number(req.query.warehouse_id) } : {};
+  const where = req.query.warehouse_id ? { warehouse_id: positiveInteger(req.query.warehouse_id, 'Warehouse') } : {};
   const returns = await PurchaseReturn.findAll({ where, include: purchaseReturnInclude, order: [['id', 'DESC']] });
   res.json({ data: returns });
 });
@@ -219,6 +246,7 @@ const purchaseReturnable = asyncHandler(async (req, res) => {
 const createPurchaseReturn = asyncHandler(async (req, res) => {
   const purchaseId = positiveInteger(req.body?.purchase_id, 'Purchase');
   const requested = normalizeRequestedItems(req.body?.items);
+  const returnDate = cleanISODate(req.body?.date || todayISO(), 'Return date', { required: true });
 
   const result = await sequelize.transaction(async (transaction) => {
     const returnable = await buildPurchaseReturnable(purchaseId, transaction);
@@ -227,7 +255,7 @@ const createPurchaseReturn = asyncHandler(async (req, res) => {
     const grandTotal = preparedItems.reduce((sum, item) => sum + item.sub_total, 0);
     const purchaseReturn = await PurchaseReturn.create({
       purchase_id: returnable.source.id,
-      date: req.body?.date || todayISO(),
+      date: returnDate,
       supplier_id: returnable.source.supplier_id,
       warehouse_id: returnable.source.warehouse_id,
       grand_total: grandTotal,

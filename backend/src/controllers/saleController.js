@@ -1,9 +1,9 @@
 const { Op } = require('../config/db');
-const { todayISO } = require('../utils/date');
+const { todayISO, cleanISODate } = require('../utils/date');
 const {
-  Sale, SaleItem, Product, Customer, Warehouse, SalesPayment, POSRegister, sequelize,
+  Sale, SaleItem, Product, Unit, Customer, Warehouse, SalesPayment, POSRegister, sequelize,
 } = require('../models/associations');
-const { asyncHandler, generateReferenceCode } = require('../utils/helpers');
+const { asyncHandler, escapeLike, generateReferenceCode } = require('../utils/helpers');
 const { adjustStock } = require('../utils/stockService');
 const HttpError = require('../utils/httpError');
 const {
@@ -12,11 +12,18 @@ const {
   applyProductFinancialSnapshot,
 } = require('../utils/saleLine');
 const { normalizePaymentMethod, computeInitialPayment, resolveDueDate } = require('../utils/payment');
-// HttpError is already imported above for the create() handler; addPayment reuses it.
+const { positiveInteger } = require('../utils/purchasePipeline');
 
 const includeGraph = [
   Customer, Warehouse,
-  { model: SaleItem, as: 'items', include: [Product] },
+  {
+    model: SaleItem,
+    as: 'items',
+    include: [
+      { model: Product, include: [{ model: Unit, as: 'stockUnit' }, { model: Unit, as: 'saleUnit' }] },
+      { model: Unit, as: 'saleUnitRef' },
+    ],
+  },
   { model: SalesPayment, as: 'payments' },
 ];
 
@@ -26,11 +33,16 @@ const list = asyncHandler(async (req, res) => {
   const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1;
   const perPage = Number.isInteger(rawPerPage) && rawPerPage > 0 ? Math.min(rawPerPage, 200) : 20;
   const where = {};
-  if (req.query.warehouse_id) where.warehouse_id = Number(req.query.warehouse_id);
-  if (req.query.customer_id) where.customer_id = Number(req.query.customer_id);
-  if (req.query.reference_code) where.reference_code = { [Op.like]: `%${req.query.reference_code}%` };
+  if (req.query.warehouse_id) where.warehouse_id = positiveInteger(req.query.warehouse_id, 'Warehouse');
+  if (req.query.customer_id) where.customer_id = positiveInteger(req.query.customer_id, 'Customer');
+  if (req.query.reference_code) where.reference_code = { [Op.like]: `%${escapeLike(req.query.reference_code)}%` };
   if (req.query.payment_status) where.payment_status = req.query.payment_status;
-  if (req.query.from_date && req.query.to_date) where.date = { [Op.between]: [req.query.from_date, req.query.to_date] };
+  const fromDate = cleanISODate(req.query.from_date, 'From date');
+  const toDate = cleanISODate(req.query.to_date, 'To date');
+  if (fromDate && toDate && fromDate > toDate) throw new HttpError(422, 'From date must not be after to date.');
+  if (fromDate && toDate) where.date = { [Op.between]: [fromDate, toDate] };
+  else if (fromDate) where.date = { [Op.gte]: fromDate };
+  else if (toDate) where.date = { [Op.lte]: toDate };
 
   const { rows, count } = await Sale.findAndCountAll({
     where, include: includeGraph, order: [['id', 'DESC']],
@@ -50,19 +62,20 @@ const getOne = asyncHandler(async (req, res) => {
 const create = asyncHandler(async (req, res) => {
   const body = req.body || {};
   if (!Array.isArray(body.items) || !body.items.length) throw new HttpError(400, 'Cart is empty');
-  if (!body.warehouse_id) throw new HttpError(422, 'Select a warehouse first.');
-  if (!body.customer_id) throw new HttpError(422, 'Select a customer first.');
+  const warehouseId = positiveInteger(body.warehouse_id, 'Warehouse');
+  const customerId = positiveInteger(body.customer_id, 'Customer');
+  const saleDate = cleanISODate(body.date || todayISO(), 'Sale date', { required: true });
 
   const result = await sequelize.transaction(async (transaction) => {
     const computedItems = body.items.map((item, index) => computeSaleLine(item, index));
     const productIds = [...new Set(computedItems.map((item) => item.product_id).filter(Boolean))];
 
-    const customer = await Customer.findByPk(body.customer_id, { transaction, lock: transaction.LOCK.SHARE });
+    const customer = await Customer.findByPk(customerId, { transaction, lock: transaction.LOCK.SHARE });
     if (!customer || customer.is_active === false) {
       throw new HttpError(422, 'The selected customer no longer exists or is inactive. Select an active customer.');
     }
     const activeRegister = req.user ? await POSRegister.findOne({
-      where: { user_id: req.user.id, warehouse_id: body.warehouse_id, status: 'open' },
+      where: { user_id: req.user.id, warehouse_id: warehouseId, status: 'open' },
       transaction,
     }) : null;
 
@@ -79,11 +92,17 @@ const create = asyncHandler(async (req, res) => {
     }
 
     const productsById = new Map(products.map((product) => [Number(product.id), product]));
+    const quantityPerProduct = new Map();
     let subTotal = 0;
 
     for (const item of computedItems) {
       if (item.product_id) {
         const product = productsById.get(Number(item.product_id));
+        const runningQty = (quantityPerProduct.get(Number(product.id)) || 0) + Number(item.quantity || 0);
+        quantityPerProduct.set(Number(product.id), runningQty);
+        if (product.quantity_limit != null && Number(product.quantity_limit) > 0 && runningQty > Number(product.quantity_limit) + 1e-6) {
+          throw new HttpError(422, `${product.name} has a per-sale quantity limit of ${product.quantity_limit}.`);
+        }
         // Save a historical name/code snapshot so old receipts remain understandable
         // even when the catalogue entry is renamed later.
         item.item_name = product.name;
@@ -109,7 +128,6 @@ const create = asyncHandler(async (req, res) => {
       received_amount: body.received_amount,
       payment_type: body.payment_type,
     });
-    const saleDate = body.date || todayISO();
     const dueDate = resolveDueDate({
       sale_date: saleDate,
       due_date: body.due_date,
@@ -119,14 +137,15 @@ const create = asyncHandler(async (req, res) => {
 
     const sale = await Sale.create({
       date: saleDate,
-      customer_id: body.customer_id,
-      warehouse_id: body.warehouse_id,
+      customer_id: customerId,
+      warehouse_id: warehouseId,
       pos_register_id: activeRegister?.id || null,
       tax_rate: taxRate,
       tax_amount: orderTaxAmount,
       discount,
       shipping,
       grand_total: grandTotal,
+      returned_amount: 0,
       received_amount: payment.received_amount,
       paid_amount: payment.paid_amount,
       payment_type: payment.payment_type,
@@ -145,7 +164,7 @@ const create = asyncHandler(async (req, res) => {
         // intentionally excluded from stock so a quick sale cannot create fake stock.
         await adjustStock({
           productId: item.product_id,
-          warehouseId: body.warehouse_id,
+          warehouseId,
           delta: -item.quantity,
           transaction,
         });
@@ -188,11 +207,16 @@ const addPayment = asyncHandler(async (req, res) => {
       throw new HttpError(422, 'Enter a valid payment amount greater than zero.');
     }
 
-    const outstanding = Number(sale.grand_total) - Number(sale.paid_amount);
+    const netSaleTotal = Math.max(0, Number(sale.grand_total || 0) - Number(sale.returned_amount || 0));
+    const outstanding = Math.max(0, netSaleTotal - Number(sale.paid_amount || 0));
+    if (outstanding <= 0.005) {
+      throw new HttpError(422, 'This sale has no remaining balance due.');
+    }
     if (amount - outstanding > 0.005) {
       throw new HttpError(422, `Payment of ${amount.toFixed(2)} is more than the outstanding balance of ${outstanding.toFixed(2)}.`);
     }
 
+    const paidOn = cleanISODate(body.paid_on || todayISO(), 'Payment date', { required: true });
     const method = normalizePaymentMethod(body.paying_method, { allowCredit: false });
     const receivedAmount = body.received_amount === undefined || body.received_amount === null || body.received_amount === ''
       ? amount
@@ -204,20 +228,22 @@ const addPayment = asyncHandler(async (req, res) => {
       where: { user_id: req.user.id, warehouse_id: sale.warehouse_id, status: 'open' }, transaction,
     }) : null;
 
+    const appliedAmount = Math.min(amount, outstanding);
     await SalesPayment.create({
       sale_id: sale.id,
       pos_register_id: activeRegister?.id || null,
-      amount,
+      amount: appliedAmount,
       paying_method: method,
       received_amount: receivedAmount,
       reference: body.reference || null,
       note: body.note || null,
-      paid_on: body.paid_on || todayISO(),
+      paid_on: paidOn,
     }, { transaction });
 
-    const newPaidTotal = Number(sale.paid_amount) + amount;
+    const newPaidTotal = Number(sale.paid_amount || 0) + appliedAmount;
     sale.paid_amount = newPaidTotal;
-    sale.payment_status = newPaidTotal >= Number(sale.grand_total) - 0.005 ? 'paid' : 'partial';
+    sale.received_amount = Number(sale.received_amount || 0) + receivedAmount;
+    sale.payment_status = newPaidTotal >= netSaleTotal - 0.005 ? 'paid' : 'partial';
     await sale.save({ session: transaction.session });
     return sale;
   });

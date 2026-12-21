@@ -44,11 +44,19 @@ async function testServerConnection(input = {}) {
       (resolvedUri) => mongoose.createConnection(resolvedUri, { dbName, serverSelectionTimeoutMS: 10000 }).asPromise(),
       { dnsServers: config.dnsServers || process.env.MONGODB_DNS_SERVERS || '' }
     );
-    const [buildInfo, hello] = await Promise.all([
+    const [buildInfo, hello, existingUserCount] = await Promise.all([
       connection.db.admin().command({ buildInfo: 1 }),
       connection.db.admin().command({ hello: 1 }),
+      connection.db.collection('users').countDocuments().catch(() => null),
     ]);
-    return { success: true, ...publicServer(config.uri), version: buildInfo.version, transactionCapable: Boolean(hello.setName || hello.msg === 'isdbgrid') };
+    return {
+      success: true,
+      ...publicServer(config.uri),
+      version: buildInfo.version,
+      transactionCapable: Boolean(hello.setName || hello.msg === 'isdbgrid'),
+      existingUserCount,
+      hasExistingUsers: typeof existingUserCount === 'number' && existingUserCount > 0,
+    };
   } catch (error) { const wrapped = new Error(formatMongoError(error, config.uri)); wrapped.code = error.code; throw wrapped; }
   finally { if (connection) await connection.close().catch(() => {}); }
 }

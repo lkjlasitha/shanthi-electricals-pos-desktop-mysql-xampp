@@ -6,20 +6,30 @@ import { useDialog } from '../context/DialogContext.jsx';
 const emptyForm = { name: '', email: '', password: '', phone: '', role_id: '', warehouse_id: '' };
 
 export default function Users() {
-  const { confirm } = useDialog();
+  const { confirm, alert: showAlert } = useDialog();
   const [users, setUsers] = useState([]);
   const [roles, setRoles] = useState([]);
   const [warehouses, setWarehouses] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [pageError, setPageError] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(emptyForm);
   const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
 
-  const load = () => UsersAPI.list().then((r) => setUsers(r.data.data || r.data));
+  const load = () => {
+    setLoading(true);
+    setPageError('');
+    return UsersAPI.list()
+      .then((r) => setUsers(r.data.data || r.data))
+      .catch((e) => setPageError(e.response?.data?.message || 'Failed to load staff accounts.'))
+      .finally(() => setLoading(false));
+  };
   useEffect(() => {
     load();
-    RolesAPI.list().then((r) => setRoles(r.data.data || r.data));
-    WarehousesAPI.list({ per_page: 200 }).then((r) => setWarehouses(r.data.data || r.data));
+    RolesAPI.list().then((r) => setRoles(r.data.data || r.data)).catch(() => {});
+    WarehousesAPI.list({ per_page: 200 }).then((r) => setWarehouses(r.data.data || r.data)).catch(() => {});
   }, []);
 
   const openCreate = () => { setEditing(null); setForm(emptyForm); setError(''); setModalOpen(true); };
@@ -32,7 +42,9 @@ export default function Users() {
 
   const submit = async (e) => {
     e.preventDefault();
+    if (saving) return;
     setError('');
+    setSaving(true);
     try {
       if (editing) {
         const payload = { ...form };
@@ -45,19 +57,26 @@ export default function Users() {
       load();
     } catch (e2) {
       setError(e2.response?.data?.message || 'Save failed');
+    } finally {
+      setSaving(false);
     }
   };
 
   const remove = async (u) => {
     const ok = await confirm(`Remove staff account "${u.name}"?`, { title: 'Remove staff', confirmLabel: 'Remove' });
     if (!ok) return;
-    await UsersAPI.remove(u.id);
-    load();
+    try {
+      await UsersAPI.remove(u.id);
+      load();
+    } catch (e) {
+      showAlert(e.response?.data?.message || 'Could not remove this staff account.', { title: 'Remove failed' });
+    }
   };
 
   return (
     <div>
       <PageHeader title="Staff &amp; Roles" subtitle="Manage who can access the system and what they can do." actions={<Button onClick={openCreate}>+ Add Staff</Button>} />
+      {pageError && <div className="mb-4 text-sm text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-2">{pageError}</div>}
       <Card>
         <table className="w-full text-sm">
           <thead><tr className="border-b border-slate-200 text-left text-graphite-600">
@@ -65,7 +84,9 @@ export default function Users() {
             <th className="px-4 py-3 font-medium">Role</th><th className="px-4 py-3 font-medium">Warehouse</th><th className="px-4 py-3"></th>
           </tr></thead>
           <tbody>
-            {users.map((u) => (
+            {loading && <tr><td colSpan={5} className="px-4 py-6 text-center text-graphite-500">Loading…</td></tr>}
+            {!loading && users.length === 0 && <tr><td colSpan={5} className="px-4 py-6 text-center text-graphite-500">No staff accounts found.</td></tr>}
+            {!loading && users.map((u) => (
               <tr key={u.id} className="border-b border-slate-100 hover:bg-slate-50">
                 <td className="px-4 py-2.5">{u.name}</td>
                 <td className="px-4 py-2.5">{u.email}</td>
@@ -81,13 +102,13 @@ export default function Users() {
         </table>
       </Card>
 
-      <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={editing ? 'Edit Staff' : 'Add Staff'}>
+      <Modal open={modalOpen} onClose={() => { if (!saving) setModalOpen(false); }} title={editing ? 'Edit Staff' : 'Add Staff'}>
         <form onSubmit={submit}>
           {error && <div className="mb-3 text-sm text-red-600 bg-red-50 border border-red-100 rounded-md px-3 py-2">{error}</div>}
           <Field label="Name"><input required className={inputClass} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
           <Field label="Email"><input required type="email" className={inputClass} value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></Field>
-          <Field label={editing ? 'New password (leave blank to keep current)' : 'Password'}>
-            <input type="password" required={!editing} className={inputClass} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+          <Field label={editing ? 'New password (leave blank to keep current)' : 'Password (minimum 8 characters)'}>
+            <input type="password" required={!editing} minLength={8} className={inputClass} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
           </Field>
           <Field label="Phone"><input className={inputClass} value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="+94 77 123 4567" /></Field>
           <Field label="Role">
@@ -101,8 +122,8 @@ export default function Users() {
             </select>
           </Field>
           <div className="flex justify-end gap-2 mt-4">
-            <Button type="button" variant="secondary" onClick={() => setModalOpen(false)}>Cancel</Button>
-            <Button type="submit">Save</Button>
+            <Button type="button" variant="secondary" disabled={saving} onClick={() => setModalOpen(false)}>Cancel</Button>
+            <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save'}</Button>
           </div>
         </form>
       </Modal>

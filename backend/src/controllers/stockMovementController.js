@@ -21,6 +21,9 @@ function cleanItems(rows, kind) {
   if (!Array.isArray(rows) || !rows.length) throw new HttpError(400, 'At least one item is required.');
   const seen = new Set();
   return rows.map((item, index) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new HttpError(422, `Item ${index + 1} must be a valid object.`);
+    }
     const productId = positiveInteger(item.product_id, `Product for item ${index + 1}`);
     if (seen.has(productId)) throw new HttpError(422, 'Add each product only once per stock document.');
     seen.add(productId);

@@ -5,7 +5,13 @@ function normalizeStockLevels(rows) {
   if (!Array.isArray(rows)) throw new HttpError(422, 'Stock levels must be a list of warehouse quantities.');
   const seen = new Set();
   return rows.map((row, index) => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) {
+      throw new HttpError(422, `Stock row ${index + 1} must be a valid object.`);
+    }
     const warehouseId = Number(row.warehouse_id);
+    if (row.quantity === null || row.quantity === undefined || row.quantity === '' || typeof row.quantity === 'boolean') {
+      throw new HttpError(422, `Stock quantity for row ${index + 1} is required.`);
+    }
     const quantity = Number(row.quantity);
     if (!Number.isInteger(warehouseId) || warehouseId <= 0) {
       throw new HttpError(422, `Warehouse for stock row ${index + 1} is invalid.`);

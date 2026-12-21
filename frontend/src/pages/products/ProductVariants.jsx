@@ -106,7 +106,8 @@ export default function ProductVariants() {
       setUnits(unitResponse.data.data || unitResponse.data || []);
       const warehouseRows = warehouseResponse.data.data || warehouseResponse.data || [];
       setWarehouses(warehouseRows);
-      if (warehouseRows.length) setSelectedWarehouse(String(warehouseRows[0].id));
+      const preferredWarehouse = warehouseRows.find((w) => w.is_default) || warehouseRows[0];
+      if (preferredWarehouse) setSelectedWarehouse(String(preferredWarehouse.id));
     }).catch((requestError) => setError(requestError.response?.data?.message || 'Product form data could not be loaded.'));
   }, []);
 
@@ -127,6 +128,8 @@ export default function ProductVariants() {
             product_price: String(rows[0].product_price ?? ''),
             stock_alert: rows[0].stock_alert ?? 5,
           }));
+        } else {
+          setCommon((current) => ({ ...current, name: data.name || '', family_code: data.code || '' }));
         }
       } else {
         setExistingVariants([data]);
@@ -214,6 +217,7 @@ export default function ProductVariants() {
 
   const submit = async (event) => {
     event.preventDefault();
+    if (saving) return;
     setError('');
     if (!activeVariants.length) {
       setError('Generate or add at least one enabled variant.');

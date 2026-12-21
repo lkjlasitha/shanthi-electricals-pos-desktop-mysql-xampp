@@ -82,8 +82,8 @@ function normalizeProductPayload(input = {}, { partial = false } = {}) {
     output.main_product_id = nullablePositiveInteger(input.main_product_id, 'Main product');
   }
 
-  assignNumber('product_cost', 'Cost price', { required: !partial, min: 0, fallback: 0 });
-  assignNumber('product_price', 'Selling price', { required: !partial, min: 0, fallback: 0 });
+  assignNumber('product_cost', 'Cost price', { required: true, min: 0 });
+  assignNumber('product_price', 'Selling price', { required: true, min: 0 });
   assignNumber('stock_alert', 'Low-stock alert', { min: 0, fallback: 5 });
   assignNumber('quantity_limit', 'Quantity limit', { min: 0, fallback: null });
   assignNumber('order_tax', 'Tax percentage', { min: 0, max: 100, fallback: 0 });
@@ -118,8 +118,8 @@ function normalizeProductPayload(input = {}, { partial = false } = {}) {
   }
 
   if (!partial && baseUnit === null) {
-    output.sale_unit = null;
-    output.purchase_unit = null;
+    if (!has('sale_unit')) output.sale_unit = null;
+    if (!has('purchase_unit')) output.purchase_unit = null;
   }
 
   if (!partial || has('tax_type')) {
@@ -134,7 +134,10 @@ function normalizeProductPayload(input = {}, { partial = false } = {}) {
     output.notes = cleanString(input.notes, 'Notes', { fallback: null });
   }
 
-  if (has('is_active')) output.is_active = Boolean(input.is_active);
+  if (has('is_active')) {
+    const raw = input.is_active;
+    output.is_active = typeof raw === 'string' ? !['false', '0', ''].includes(raw.trim().toLowerCase()) : Boolean(raw);
+  }
 
   return output;
 }

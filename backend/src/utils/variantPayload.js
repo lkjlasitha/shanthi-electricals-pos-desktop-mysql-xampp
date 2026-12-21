@@ -81,7 +81,9 @@ function normalizeVariantRows(rows, { maxRows = 100 } = {}) {
       stock_alert: finiteNumber(row?.stock_alert, `Low-stock alert at row ${rowNumber}`, { min: 0, fallback: 5 }),
       quantity_limit: finiteNumber(row?.quantity_limit, `Quantity limit at row ${rowNumber}`, { min: 0, fallback: null }),
       initial_stock: normalizeInitialStock(row?.initial_stock),
-      sort_order: Number.isInteger(Number(row?.sort_order)) ? Number(row.sort_order) : index,
+      sort_order: row?.sort_order !== null && row?.sort_order !== undefined && row?.sort_order !== '' && typeof row?.sort_order !== 'boolean' && Number.isInteger(Number(row.sort_order))
+        ? Number(row.sort_order)
+        : index,
     };
   });
 }
@@ -98,15 +100,21 @@ function buildCombinations(axes, { maxRows = 100 } = {}) {
     .filter((axis) => axis.values.length);
 
   if (!normalized.length) return [];
+  const seenAxisNames = new Set();
+  for (const axis of normalized) {
+    const key = axis.name.toLowerCase();
+    if (seenAxisNames.has(key)) throw new HttpError(422, `Attribute "${axis.name}" appears more than once.`);
+    seenAxisNames.add(key);
+  }
   let combinations = [{ attributes: {}, label: '' }];
   for (const axis of normalized) {
+    if (combinations.length * axis.values.length > maxRows) {
+      throw new HttpError(422, `The selected attributes create more than ${maxRows} variants. Remove some options.`);
+    }
     combinations = combinations.flatMap((combination) => axis.values.map((value) => ({
       attributes: { ...combination.attributes, [axis.name]: value },
       label: [...(combination.label ? [combination.label] : []), value].join(' / '),
     })));
-    if (combinations.length > maxRows) {
-      throw new HttpError(422, `The selected attributes create more than ${maxRows} variants. Remove some options.`);
-    }
   }
   return combinations;
 }

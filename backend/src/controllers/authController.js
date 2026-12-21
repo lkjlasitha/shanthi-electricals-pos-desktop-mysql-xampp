@@ -14,8 +14,10 @@ function signToken(user) {
 }
 
 const login = asyncHandler(async (req, res) => {
-  const { email, password } = req.body;
-  if (!email || !password) return res.status(400).json({ message: 'Email and password are required' });
+  const { email, password } = req.body || {};
+  if (!email || typeof password !== 'string' || !password) {
+    return res.status(400).json({ message: 'Email and password are required' });
+  }
 
   const normalizedEmail = String(email).trim().toLowerCase();
   const user = await User.findOne({ where: { email: normalizedEmail }, include: [Role, Warehouse] });
@@ -37,14 +39,17 @@ const me = asyncHandler(async (req, res) => {
 });
 
 const changePassword = asyncHandler(async (req, res) => {
-  const { current_password, new_password } = req.body;
+  const { current_password, new_password } = req.body || {};
+  if (typeof current_password !== 'string' || typeof new_password !== 'string') {
+    return res.status(400).json({ message: 'Current password and new password must be strings' });
+  }
   const user = req.user?._id
     ? await User.findOne({ where: { _id: req.user._id } })
     : await User.findByPk(req.user?.id);
   if (!user) return res.status(404).json({ message: 'User account not found' });
-  const valid = await bcrypt.compare(current_password || '', user.password);
+  const valid = await bcrypt.compare(current_password, user.password);
   if (!valid) return res.status(400).json({ message: 'Current password is incorrect' });
-  if (!new_password || new_password.length < 8) {
+  if (new_password.length < 8) {
     return res.status(400).json({ message: 'New password must be at least 8 characters' });
   }
   user.password = await bcrypt.hash(new_password, 10);

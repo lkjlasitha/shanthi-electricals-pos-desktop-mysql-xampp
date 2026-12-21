@@ -3,6 +3,7 @@ import JsBarcode from 'jsbarcode';
 import { ProductsAPI } from '../../api/endpoints';
 import { Button, Card, Field, PageHeader, inputClass } from '../../components/ui.jsx';
 import { formatMoney } from '../../utils/format';
+import { getDocumentSettings } from '../../components/DocumentActions.jsx';
 
 const LABEL_SIZES = {
   '40x25': { width: 40, height: 25, name: '40 × 25 mm' },
@@ -39,7 +40,7 @@ function BarcodeSvg({ product, height, fontSize }) {
   return <svg ref={ref} className="max-w-full" aria-label={`Barcode ${product.code}`} />;
 }
 
-function Label({ product, settings }) {
+function Label({ product, settings, shopName }) {
   const size = LABEL_SIZES[settings.size];
   const barcodeHeight = Math.max(18, Math.min(42, size.height * 0.85));
   return (
@@ -47,7 +48,7 @@ function Label({ product, settings }) {
       className={`barcode-label bg-white overflow-hidden flex flex-col items-center justify-center text-center ${settings.border ? 'border border-dashed border-slate-400' : ''}`}
       style={{ width: `${size.width}mm`, height: `${size.height}mm`, padding: `${settings.padding}mm`, breakInside: 'avoid' }}
     >
-      {settings.showShop && <div className="font-bold leading-tight truncate w-full" style={{ fontSize: `${settings.shopFont}px` }}>Shanthi Electricals</div>}
+      {settings.showShop && <div className="font-bold leading-tight truncate w-full" style={{ fontSize: `${settings.shopFont}px` }}>{shopName || 'Shanthi Electricals'}</div>}
       {settings.showName && <div className="font-semibold leading-tight truncate w-full" style={{ fontSize: `${settings.nameFont}px` }}>{product.name}</div>}
       <div className="flex-1 min-h-0 w-full flex items-center justify-center"><BarcodeSvg product={product} height={barcodeHeight} fontSize={settings.codeFont} /></div>
       {settings.showPrice && <div className="font-bold leading-none" style={{ fontSize: `${settings.priceFont}px` }}>{formatMoney(product.product_price)}</div>}
@@ -63,6 +64,7 @@ export default function Barcodes() {
   const [loadError, setLoadError] = useState('');
   const [scannerValue, setScannerValue] = useState('');
   const [scannerResult, setScannerResult] = useState('');
+  const [shopName, setShopName] = useState('Shanthi Electricals');
   const scannerInputRef = useRef(null);
   const [settings, setSettings] = useState({
     size: '50x30', padding: 1.2, gap: 2, showShop: true, showName: true, showPrice: true,
@@ -71,6 +73,9 @@ export default function Barcodes() {
 
   useEffect(() => {
     ProductsAPI.list({ per_page: 200 }).then((response) => setProducts(response.data.data || response.data)).catch((requestError) => setLoadError(requestError.response?.data?.message || 'Products could not be loaded.')).finally(() => setLoading(false));
+    getDocumentSettings().then((docSettings) => {
+      if (docSettings?.business_name) setShopName(docSettings.business_name);
+    }).catch(() => {});
   }, []);
 
   const filtered = useMemo(() => {
@@ -93,16 +98,24 @@ export default function Barcodes() {
   const selectVisible = () => setSelected((current) => ({ ...current, ...Object.fromEntries(filtered.map((product) => [product.id, current[product.id] || 1])) }));
   const clear = () => setSelected({});
 
-  const testScanner = (event) => {
+  const testScanner = async (event) => {
     event.preventDefault();
     const code = String(scannerValue || '').replace(/[\r\n\t]/g, '').trim();
     if (!code) {
       setScannerResult('No code was received. Make sure the scanner uses USB HID Keyboard mode and sends Enter/CR after the barcode.');
     } else {
-      const product = products.find((row) => String(row.code) === code);
-      setScannerResult(product
-        ? `Scanner OK — matched ${product.name} (${code}).`
-        : `Scanner OK — received ${code}, but no active product currently uses this code.`);
+      const localMatch = products.find((row) => String(row.code) === code);
+      if (localMatch) {
+        setScannerResult(`Scanner OK — matched ${localMatch.name} (${code}).`);
+      } else {
+        try {
+          const response = await ProductsAPI.lookup(code);
+          const remote = response.data.data;
+          setScannerResult(`Scanner OK — matched ${remote.name} (${code}).`);
+        } catch {
+          setScannerResult(`Scanner OK — received ${code}, but no active product currently uses this code.`);
+        }
+      }
     }
     setScannerValue('');
     window.requestAnimationFrame(() => scannerInputRef.current?.focus());
@@ -205,7 +218,7 @@ export default function Barcodes() {
       <Card className="p-4 no-print mb-3"><div className="font-display font-semibold">Print preview</div><div className="text-xs text-graphite-500">Maximum 500 labels per print job.</div></Card>
       <div className="barcode-print-area bg-white flex flex-wrap content-start" style={{ gap: `${settings.gap}mm` }}>
         {!labels.length && <div className="no-print w-full rounded-md border border-dashed border-slate-300 p-10 text-center text-sm text-graphite-500">Select one or more products and enter the number of labels.</div>}
-        {labels.map(({ product, key }) => <Label key={key} product={product} settings={settings} />)}
+        {labels.map(({ product, key }) => <Label key={key} product={product} settings={settings} shopName={shopName} />)}
       </div>
     </div>
   );

@@ -6,11 +6,11 @@ const {
   Currency,
   BaseUnit,
   Unit,
-  Setting,
   ProductCategory,
   Brand,
 } = require('../models/associations');
-const { getDefaultLogoDataUri } = require('../assets/defaultLogo');
+const { DEFAULT_SETTINGS, ensureDefaultSettings } = require('./settingsService');
+const { invalidateAuthCache } = require('../middleware/auth');
 
 const PERMISSIONS = Object.freeze([
   'products.manage',
@@ -27,23 +27,9 @@ const PERMISSIONS = Object.freeze([
   'reports.view',
 ]);
 
-const DEFAULT_SETTINGS = Object.freeze({
-  business_name: 'Shanthi Electricals',
-  business_phone: '+94 77 123 4567',
-  business_email: '',
-  business_address: 'Negombo, Western Province, Sri Lanka',
-  business_tax_number: '',
-  business_tagline: 'Three Phase, Single Phase, Motor Winding, and AC/DC Spare Parts\nWater Pumps, Generators, Electrical Appliance Repair',
-  business_logo: getDefaultLogoDataUri(),
-  default_currency: process.env.DEFAULT_CURRENCY_CODE || 'LKR',
-  currency_symbol: process.env.DEFAULT_CURRENCY_SYMBOL || 'Rs.',
-  default_tax_rate: '0',
-  date_format: process.env.DEFAULT_DATE_FORMAT || 'DD/MM/YYYY',
-  timezone: process.env.DEFAULT_TIMEZONE || 'Asia/Colombo',
-  invoice_prefix: 'INV',
-  receipt_footer: 'Thank you for shopping with Shanthi Electricals.',
-  quotation_terms: 'Prices are valid for 14 days unless otherwise stated.',
-});
+const MANAGER_PERMISSIONS = Object.freeze(
+  PERMISSIONS.filter((permission) => permission !== 'users.manage' && permission !== 'settings.manage')
+);
 
 function normalizeAdmin(admin = {}) {
   const normalized = {
@@ -64,21 +50,30 @@ function normalizeAdmin(admin = {}) {
   return normalized;
 }
 
+async function syncRolePermissions(role, expectedPermissions) {
+  const current = Array.isArray(role.permissions) ? role.permissions : [];
+  const missing = expectedPermissions.filter((permission) => !current.includes(permission));
+  if (!missing.length) return;
+  role.permissions = [...current, ...missing];
+  await role.save();
+  invalidateAuthCache();
+}
+
 async function ensureRoles() {
   const [adminRole] = await Role.findOrCreate({
     where: { name: 'admin' },
-    defaults: { display_name: 'Shop Owner / Admin', permissions: PERMISSIONS },
+    defaults: { display_name: 'Shop Owner / Admin', permissions: [...PERMISSIONS] },
   });
+  await syncRolePermissions(adminRole, PERMISSIONS);
 
-  await Role.findOrCreate({
+  const [managerRole] = await Role.findOrCreate({
     where: { name: 'manager' },
     defaults: {
       display_name: 'Store Manager',
-      permissions: PERMISSIONS.filter(
-        (permission) => permission !== 'users.manage' && permission !== 'settings.manage'
-      ),
+      permissions: [...MANAGER_PERMISSIONS],
     },
   });
+  await syncRolePermissions(managerRole, MANAGER_PERMISSIONS);
 
   await Role.findOrCreate({
     where: { name: 'cashier' },
@@ -89,6 +84,9 @@ async function ensureRoles() {
 }
 
 async function ensureWarehouse() {
+  const existing = await Warehouse.findOne({ order: [['is_default', 'DESC'], ['id', 'ASC']] });
+  if (existing) return existing;
+
   const [warehouse] = await Warehouse.findOrCreate({
     where: { name: 'Main Warehouse - Negombo' },
     defaults: {
@@ -105,6 +103,7 @@ async function ensureWarehouse() {
 }
 
 async function ensureCurrency() {
+  if ((await Currency.count()) > 0) return;
   await Currency.findOrCreate({
     where: { code: process.env.DEFAULT_CURRENCY_CODE || 'LKR' },
     defaults: {
@@ -118,6 +117,7 @@ async function ensureCurrency() {
 }
 
 async function ensureUnits() {
+  if ((await BaseUnit.count()) > 0 || (await Unit.count()) > 0) return;
   const [pieceBase] = await BaseUnit.findOrCreate({
     where: { name: 'Piece' },
     defaults: { is_default: true },
@@ -147,48 +147,72 @@ async function ensureUnits() {
 }
 
 async function ensureCatalogDefaults() {
-  await Promise.all([
-    ProductCategory.findOrCreate({ where: { name: 'Wires & Cables' } }),
-    ProductCategory.findOrCreate({ where: { name: 'Switches & Sockets' } }),
-    ProductCategory.findOrCreate({ where: { name: 'Lighting (Bulbs/LED)' } }),
-    ProductCategory.findOrCreate({ where: { name: 'Circuit Breakers & MCBs' } }),
-    ProductCategory.findOrCreate({ where: { name: 'Fans' } }),
-    ProductCategory.findOrCreate({ where: { name: 'Tools & Hardware' } }),
-    ProductCategory.findOrCreate({ where: { name: 'Conduits & Fittings' } }),
-  ]);
+  if ((await ProductCategory.count()) === 0) {
+    await Promise.all([
+      ProductCategory.findOrCreate({ where: { name: 'Wires & Cables' } }),
+      ProductCategory.findOrCreate({ where: { name: 'Switches & Sockets' } }),
+      ProductCategory.findOrCreate({ where: { name: 'Lighting (Bulbs/LED)' } }),
+      ProductCategory.findOrCreate({ where: { name: 'Circuit Breakers & MCBs' } }),
+      ProductCategory.findOrCreate({ where: { name: 'Fans' } }),
+      ProductCategory.findOrCreate({ where: { name: 'Tools & Hardware' } }),
+      ProductCategory.findOrCreate({ where: { name: 'Conduits & Fittings' } }),
+    ]);
+  }
 
-  await Promise.all([
-    Brand.findOrCreate({ where: { name: 'Orange Electric' } }),
-    Brand.findOrCreate({ where: { name: 'ACL Cables' } }),
-    Brand.findOrCreate({ where: { name: 'Philips' } }),
-    Brand.findOrCreate({ where: { name: 'Schneider Electric' } }),
-    Brand.findOrCreate({ where: { name: 'Generic/Local' } }),
-  ]);
+  if ((await Brand.count()) === 0) {
+    await Promise.all([
+      Brand.findOrCreate({ where: { name: 'Orange Electric' } }),
+      Brand.findOrCreate({ where: { name: 'ACL Cables' } }),
+      Brand.findOrCreate({ where: { name: 'Philips' } }),
+      Brand.findOrCreate({ where: { name: 'Schneider Electric' } }),
+      Brand.findOrCreate({ where: { name: 'Generic/Local' } }),
+    ]);
+  }
 }
 
 async function ensureSettings() {
-  const existingRows = await Setting.findAll({ attributes: ['id', 'key', 'value'] });
-  const existingByKey = new Map(existingRows.map((row) => [row.key, row]));
-  const tasks = [];
-
-  for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
-    const existing = existingByKey.get(key);
-    if (!existing) {
-      tasks.push(Setting.findOrCreate({ where: { key }, defaults: { value } }));
-    } else if (
-      key === 'business_name' &&
-      ['Electro Hardware Store', 'Electro POS', ''].includes(String(existing.value || ''))
-    ) {
-      existing.value = 'Shanthi Electricals';
-      tasks.push(existing.save());
-    }
-  }
-  if (tasks.length) await Promise.all(tasks);
+  await ensureDefaultSettings();
 }
 
-async function ensureAdministrator({ admin, adminRole, warehouse, requireAdmin = false } = {}) {
+async function ensureAdministrator({
+  admin,
+  adminRole,
+  warehouse,
+  requireAdmin = false,
+  upsertAdmin = false,
+} = {}) {
   const userCount = await User.count();
-  if (userCount > 0) return { created: false, existingUsers: userCount };
+
+  if (admin && upsertAdmin) {
+    const normalized = normalizeAdmin(admin);
+    const hashed = await bcrypt.hash(normalized.password, 10);
+    const existing = await User.findOne({ where: { email: normalized.email } });
+    if (existing) {
+      existing.name = normalized.name;
+      existing.password = hashed;
+      if (normalized.phone) existing.phone = normalized.phone;
+      existing.role_id = adminRole.id;
+      if (!existing.warehouse_id) existing.warehouse_id = warehouse.id;
+      existing.status = 'active';
+      await existing.save();
+      invalidateAuthCache();
+      return { created: false, updated: true, userId: existing.id, email: existing.email };
+    }
+
+    const user = await User.create({
+      name: normalized.name,
+      email: normalized.email,
+      password: hashed,
+      phone: normalized.phone || null,
+      role_id: adminRole.id,
+      warehouse_id: warehouse.id,
+      status: 'active',
+    });
+    invalidateAuthCache();
+    return { created: true, updated: false, userId: user.id, email: user.email };
+  }
+
+  if (userCount > 0) return { created: false, updated: false, existingUsers: userCount };
 
   if (!admin) {
     if (requireAdmin) {
@@ -198,7 +222,7 @@ async function ensureAdministrator({ admin, adminRole, warehouse, requireAdmin =
       error.code = 'POS_ADMIN_REQUIRED';
       throw error;
     }
-    return { created: false, existingUsers: 0 };
+    return { created: false, updated: false, existingUsers: 0 };
   }
 
   const normalized = normalizeAdmin(admin);
@@ -212,18 +236,19 @@ async function ensureAdministrator({ admin, adminRole, warehouse, requireAdmin =
     warehouse_id: warehouse.id,
     status: 'active',
   });
+  invalidateAuthCache();
 
-  return { created: true, userId: user.id, email: user.email };
+  return { created: true, updated: false, userId: user.id, email: user.email };
 }
 
-async function bootstrapShopData({ admin, requireAdmin = false } = {}) {
+async function bootstrapShopData({ admin, requireAdmin = false, upsertAdmin = false } = {}) {
   const adminRole = await ensureRoles();
   const warehouse = await ensureWarehouse();
   await ensureCurrency();
   await ensureUnits();
   await ensureCatalogDefaults();
   await ensureSettings();
-  const administrator = await ensureAdministrator({ admin, adminRole, warehouse, requireAdmin });
+  const administrator = await ensureAdministrator({ admin, adminRole, warehouse, requireAdmin, upsertAdmin });
 
   return { administrator };
 }

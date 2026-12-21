@@ -23,20 +23,20 @@ const {
 } = require('./services/mongoSetup.cjs');
 const { installFileLogger } = require('./services/logger.cjs');
 
-if (require('electron-squirrel-startup')) app.quit();
+const isSquirrelStartup = Boolean(require('electron-squirrel-startup'));
+const hasSingleInstanceLock = !isSquirrelStartup && app.requestSingleInstanceLock();
+if (isSquirrelStartup || !hasSingleInstanceLock) {
+  app.quit();
+}
 
 app.setName('Shanthi Electricals POS');
 
 let mainWindow = null;
 let setupWindow = null;
-let printWindow = null;
 let localServer = null;
 let fileLogger = null;
 let setupInProgress = false;
 let shutdownStarted = false;
-
-const hasSingleInstanceLock = app.requestSingleInstanceLock();
-if (!hasSingleInstanceLock) app.quit();
 
 function resolveAppIcon() {
   const resourcesDir = path.join(app.getAppPath(), 'resources');
@@ -198,7 +198,14 @@ async function startPOS(config, bootstrapAdmin) {
     bootstrapAdmin,
   });
 
-  await createMainWindow(localServer.port);
+  try {
+    await createMainWindow(localServer.port);
+  } catch (error) {
+    const server = localServer;
+    localServer = null;
+    await server.close().catch(() => {});
+    throw error;
+  }
 }
 
 async function createSetupWindow({ message = '' } = {}) {
@@ -232,14 +239,29 @@ async function createSetupWindow({ message = '' } = {}) {
 
 async function showStartupFailure(error) {
   console.error('Desktop startup failed:', error);
+  const messageText = error?.message || String(error);
+  const isAdminRequired = error?.code === 'POS_ADMIN_REQUIRED';
+  const isBuildMissing = /production build is missing/i.test(messageText);
+  const title = isAdminRequired
+    ? 'Administrator Account Required'
+    : isBuildMissing
+      ? 'Application Build Missing'
+      : 'Database Connection Failed';
+  const message = isAdminRequired
+    ? 'The connected MongoDB database has no POS administrator accounts.'
+    : isBuildMissing
+      ? 'Shanthi Electricals POS frontend assets are missing.'
+      : 'Shanthi Electricals POS could not connect to MongoDB.';
+  const buttons = isBuildMissing ? ['Close'] : ['Configure Database', 'Close'];
+
   const response = await dialog.showMessageBox({
     type: 'error',
-    title: 'Database Connection Failed',
-    message: 'Shanthi Electricals POS could not connect to MongoDB.',
-    detail: error?.message || String(error),
-    buttons: ['Configure Database', 'Close'],
+    title,
+    message,
+    detail: messageText,
+    buttons,
     defaultId: 0,
-    cancelId: 1,
+    cancelId: buttons.length - 1,
     noLink: true,
   });
 
@@ -251,7 +273,7 @@ async function showStartupFailure(error) {
     }
     localServer = null;
   }
-  if (response.response === 0) {
+  if (!isBuildMissing && response.response === 0) {
     deleteDatabaseConfig();
     app.relaunch();
   }
@@ -262,12 +284,7 @@ async function printHtml(payload = {}) {
   const html = String(payload.html || '');
   if (!html || html.length > 5_000_000) throw new Error('Printable HTML is missing or too large.');
 
-  if (printWindow) {
-    printWindow.destroy();
-    printWindow = null;
-  }
-
-  printWindow = new BrowserWindow({
+  const win = new BrowserWindow({
     show: false,
     webPreferences: {
       nodeIntegration: false,
@@ -275,6 +292,10 @@ async function printHtml(payload = {}) {
       sandbox: true,
     },
   });
+  protectNavigation(win);
+
+  const parsedCopies = Number(payload.copies ?? 1);
+  const copies = Number.isFinite(parsedCopies) ? Math.max(1, Math.min(99, Math.floor(parsedCopies))) : 1;
 
   const temporaryFile = path.join(
     app.getPath('temp'),
@@ -283,16 +304,16 @@ async function printHtml(payload = {}) {
 
   try {
     fs.writeFileSync(temporaryFile, html, 'utf8');
-    await printWindow.loadFile(temporaryFile);
+    await win.loadFile(temporaryFile);
     await new Promise((resolve, reject) => {
-      printWindow.webContents.print(
+      win.webContents.print(
         {
           silent: Boolean(payload.silent),
           printBackground: true,
           deviceName: payload.deviceName ? String(payload.deviceName) : undefined,
           margins: payload.noMargins ? { marginType: 'none' } : undefined,
           landscape: Boolean(payload.landscape),
-          copies: Math.max(1, Number(payload.copies || 1)),
+          copies,
         },
         (success, failureReason) => {
           if (success) resolve();
@@ -302,8 +323,7 @@ async function printHtml(payload = {}) {
     });
     return { success: true };
   } finally {
-    if (printWindow && !printWindow.isDestroyed()) printWindow.destroy();
-    printWindow = null;
+    if (!win.isDestroyed()) win.destroy();
     try {
       if (fs.existsSync(temporaryFile)) fs.unlinkSync(temporaryFile);
     } catch {
@@ -379,11 +399,25 @@ function registerIpcHandlers() {
     setupInProgress = true;
 
     try {
-      const admin = validateBootstrapAdmin(payload.admin);
+      const admin = payload.admin ? validateBootstrapAdmin(payload.admin) : undefined;
       const provisioned = await provisionDatabase(payload.database);
 
-      await startPOS(provisioned.appConfig, admin);
       saveDatabaseConfig(provisioned.appConfig);
+      try {
+        await startPOS(provisioned.appConfig, admin);
+      } catch (startError) {
+        deleteDatabaseConfig();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.destroy();
+          mainWindow = null;
+        }
+        if (localServer) {
+          const server = localServer;
+          localServer = null;
+          await server.close().catch(() => {});
+        }
+        throw startError;
+      }
 
       setTimeout(() => {
         if (setupWindow && !setupWindow.isDestroyed()) setupWindow.close();
@@ -416,27 +450,29 @@ app.on('second-instance', () => {
   target.focus();
 });
 
-app.whenReady().then(async () => {
-  app.setAppUserModelId('com.shanthi.electricals.pos');
-  const paths = ensureAppDirectories();
-  fileLogger = installFileLogger(paths.logDirectory);
-  registerIpcHandlers();
-  Menu.setApplicationMenu(null);
+if (hasSingleInstanceLock) {
+  app.whenReady().then(async () => {
+    app.setAppUserModelId('com.shanthi.electricals.pos');
+    const paths = ensureAppDirectories();
+    fileLogger = installFileLogger(paths.logDirectory);
+    registerIpcHandlers();
+    Menu.setApplicationMenu(null);
 
-  try {
-    const config = loadDatabaseConfig();
-    if (!config) {
-      await createSetupWindow();
-      return;
+    try {
+      const config = loadDatabaseConfig();
+      if (!config) {
+        await createSetupWindow();
+        return;
+      }
+      await startPOS(config);
+    } catch (error) {
+      if (error?.code === 'ERR_ABORTED' || (error?.code === 'ERR_FAILED' && !setupWindow && !mainWindow)) {
+        return;
+      }
+      await showStartupFailure(error);
     }
-    await startPOS(config);
-  } catch (error) {
-    if (error?.code === 'ERR_ABORTED' || (error?.code === 'ERR_FAILED' && !setupWindow && !mainWindow)) {
-      return;
-    }
-    await showStartupFailure(error);
-  }
-});
+  });
+}
 
 app.on('activate', () => {
   if (mainWindow) mainWindow.show();

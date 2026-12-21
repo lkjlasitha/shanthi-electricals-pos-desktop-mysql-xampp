@@ -143,10 +143,13 @@ export default function QuotationBuilder() {
           ? { ...line, quantity: String(numericValue(line.quantity) + 1) }
           : line));
       }
+      const initialStockQty = initialUnit && product.stockUnit
+        ? convertUnits(1, initialUnit, product.stockUnit)
+        : 1;
       return [...previous, {
         line_id: `product-${product.id}-${Date.now()}`,
         product,
-        quantity: '1',
+        quantity: String(initialStockQty),
         unit_id: initialUnit ? initialUnit.id : null,
         unit_quantity: initialUnit ? '1' : null,
         price: String(product.product_price ?? 0),
@@ -209,15 +212,22 @@ export default function QuotationBuilder() {
     for (const line of items) {
       const quantity = numericValue(line.quantity, -1);
       const price = numericValue(line.price, -1);
+      const discountValue = numericValue(line.discount_value, 0);
       if (quantity <= 0) return `${line.product.name}: quantity must be greater than zero.`;
       if (price < 0) return `${line.product.name}: enter a valid price.`;
+      if (discountValue < 0) return `${line.product.name}: discount cannot be negative.`;
+      if (line.discount_type === 'percentage' && discountValue > 100) return `${line.product.name}: percentage discount cannot exceed 100%.`;
       if (lineDiscountAmount(line) > lineBaseTotal(line)) return `${line.product.name}: discount cannot exceed the line total.`;
+    }
+    if (orderDiscount < 0 || orderShipping < 0 || numericValue(taxRate) < 0) {
+      return 'Discount, shipping, and tax rate cannot be negative.';
     }
     if (orderDiscount > subTotal) return 'Whole-quotation discount cannot exceed the items subtotal.';
     return '';
   };
 
   const save = async () => {
+    if (saving) return;
     setError('');
     const validationError = validate();
     if (validationError) { setError(validationError); return; }
@@ -247,7 +257,12 @@ export default function QuotationBuilder() {
       const response = isEditing
         ? await QuotationsHoldsAPI.updateQuotation(id, payload)
         : await QuotationsHoldsAPI.createQuotation(payload);
-      navigate(`/quotations/${response.data.data.id}`, { replace: true });
+      const saved = response.data.data;
+      setQuotation(saved);
+      if (isEditing) {
+        await showAlert('Quotation changes saved.', { title: 'Saved' });
+      }
+      navigate(`/quotations/${saved.id}`, { replace: true });
     } catch (e) {
       setError(e.response?.data?.message || 'Failed to save the quotation.');
     } finally {
@@ -267,6 +282,7 @@ export default function QuotationBuilder() {
 
   const convertToSale = async (event) => {
     event.preventDefault();
+    if (converting) return;
     const paid = Number(convertPaid || 0);
     const received = Number(convertReceived || 0);
     const total = Number(quotation?.grand_total || 0);
@@ -595,7 +611,14 @@ export default function QuotationBuilder() {
             <select className={inputClass} value={convertMethod} onChange={(e) => {
               const method = e.target.value;
               setConvertMethod(method);
-              if (method === 'credit') { setConvertPaid('0'); setConvertReceived('0'); }
+              if (method === 'credit') {
+                setConvertPaid('0');
+                setConvertReceived('0');
+              } else if (Number(convertPaid || 0) === 0) {
+                const total = Number(quotation?.grand_total || grandTotal || 0).toFixed(2);
+                setConvertPaid(total);
+                setConvertReceived(total);
+              }
             }}>
               <option value="cash">Cash</option>
               <option value="card">Card</option>
@@ -605,7 +628,7 @@ export default function QuotationBuilder() {
           </Field>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label="Amount paid now" hint="Enter 0 for a fully credit sale.">
-              <input type="number" min="0" max={quotation?.grand_total} step="any" className={inputClass} value={convertPaid}
+              <input type="number" min="0" max={Number((Number(quotation?.grand_total || 0) + 0.005).toFixed(2))} step="any" className={inputClass} value={convertPaid}
                 onChange={(e) => setConvertPaid(e.target.value)} autoFocus />
             </Field>
             <Field label="Amount received" hint="May be higher for cash tender; change is not counted as payment.">
